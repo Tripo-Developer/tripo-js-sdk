@@ -91,7 +91,7 @@ new TripoClient({
 | --- | --- | --- |
 | `textToModel(params)` | `POST /generation/text-to-model` | 文本 → 3D 模型 |
 | `imageToModel(params)` | `POST /generation/image-to-model` | 单图 → 3D 模型 |
-| `multiviewToModel(params)` | `POST /generation/multiview-to-model` | 4 视角 [front, left, back, right] → 3D 模型 |
+| `multiviewToModel(params)` | `POST /generation/multiview-to-model` | 2–4 个视角（用 `views` 按角度指定，或用 `inputs` 按 [front, left, back, right] 顺序）→ 3D 模型 |
 | `textToImage(params)` | `POST /generation/text-to-image` | 文生概念图 |
 | `imageToImage(params)` | `POST /generation/image-to-image` | 图片风格转换 / 编辑 |
 | `imageToMultiview(params)` | `POST /generation/image-to-multiview` | 单图 → 4 视角图集 |
@@ -101,7 +101,7 @@ new TripoClient({
 
 | 方法 | 端点 | 说明 |
 | --- | --- | --- |
-| `textureModel(params)` | `POST /models/texture` | 为已有模型重新贴图 |
+| `textureModel(params)` | `POST /models/texture` | 为已有模型重新贴图，用 `texture_prompt` 描述要求 |
 | `convertModel(params)` | `POST /models/convert` | 转换为 GLTF / FBX / OBJ / STL / USDZ / 3MF |
 | `segmentMesh(params)` | `POST /mesh/segment` | 语义分割 |
 | `completeMesh(params)` | `POST /mesh/complete` | 网格补全 / 修复 |
@@ -113,7 +113,7 @@ new TripoClient({
 | 方法 | 端点 | 说明 |
 | --- | --- | --- |
 | `rigCheck(params)` | `POST /animations/rig-check` | 检查模型是否可绑骨、推荐骨骼类型 |
-| `rigModel(params)` | `POST /animations/rig` | 自动绑骨 |
+| `rigModel(params)` | `POST /animations/rig` | 自动绑骨（未设置 `model` 时发送 `RigModel.V3_0`） |
 | `retargetAnimation(params)` | `POST /animations/retarget` | 应用预设动画 |
 
 ### 工具
@@ -121,7 +121,7 @@ new TripoClient({
 | 方法 | 端点 | 说明 |
 | --- | --- | --- |
 | `getTask(taskId)` | `GET /tasks/{task_id}` | 查询单个任务 |
-| `listTasks(taskIds)` | `POST /tasks/list` | 批量查询任务 |
+| `listTasks(taskIds)` | `POST /tasks/list` | 批量查询最多 100 个任务；返回以 task_id 为键的 `tasks` 和查不到的 `missed` |
 | `waitForTask(taskId, opts?)` | — | 轮询直到任务进入终态 |
 | `run(fn, params, waitOpts?)` | — | `waitForTask(fn(params))` 组合调用 |
 | `uploadFile(blob, opts?)` | `POST /files` | 上传文件，返回 `file_token` |
@@ -188,7 +188,7 @@ const modelId = await client.imageToModel({
 
 ```js
 import {
-  TripoClient, Animation, ModelVersion, RigSpec, TaskStatus,
+  TripoClient, Animation, ModelVersion, RigModel, RigSpec, TaskStatus,
 } from '@vastai/tripo-sdk';
 
 const client = new TripoClient();
@@ -210,6 +210,7 @@ if (!check.output.riggable) throw new Error('该模型不可绑骨');
 // 3. 自动绑骨（Mixamo 命名 → 可直接导入 Unity / Unreal）
 const rigId = await client.rigModel({
   input: modelId,
+  model: RigModel.V3_0,
   rig_type: check.output.rig_type,
   spec: RigSpec.MIXAMO,
 });
@@ -247,8 +248,8 @@ try {
   // task.output.model_url ...
 } catch (err) {
   if (err instanceof TripoAPIError) {
-    // 业务层错误：code、message、suggestion 与后端一致
-    console.error(`API 错误 ${err.code}：${err.message} — ${err.suggestion}`);
+    // 业务层错误：code、message、suggestion 与后端一致；联系技术支持时请附上 requestId
+    console.error(`API 错误 ${err.code}：${err.message} — ${err.suggestion}（request_id=${err.requestId}）`);
   } else if (err instanceof TripoTaskError) {
     // 任务进入 failed / cancelled / banned 等终态
     console.error(`任务 ${err.task.task_id} 失败：`, err.errorMessage);
@@ -345,7 +346,7 @@ OutputFormat.FBX           // 'FBX'
 
 | 常量 | 值 | 适用场景 |
 | --- | --- | --- |
-| `ModelVersion.H3_1` | `v3.1-20260211` | 最高保真几何 + 完整高级参数（推荐） |
+| `ModelVersion.H3_1` | `v3.1-20260211` | 最高保真几何 + 完整高级参数（推荐）。`textToModel`、`imageToModel`、`multiviewToModel` 在未传 `model` 时自动使用它 |
 | `ModelVersion.H3_0` | `v3.0-20250812` | H3 上一版本 |
 | `ModelVersion.H2_5` | `v2.5-20250123` | 旧版本，不支持 `geometry_quality` |
 | `ModelVersion.P1`   | `P1-20260311`   | 干净低面拓扑，游戏 / 移动端友好 |
@@ -354,6 +355,29 @@ OutputFormat.FBX           // 'FBX'
 P 系列中只有 `ModelVersion.P2` 支持 `quad`，传给 `ModelVersion.P1` 会返回 `400`。P1 同样不支持 `smart_low_poly`、`generate_parts` 和 `geometry_quality`。
 
 另外，开启 `quad` 会把输出格式强制为 **FBX** 而非 GLB，所以请从 `model_url` 推导扩展名，不要假定是 `.glb` —— 用 `modelFilename(downloaded, name)` 即可。
+
+### 贴图、绑骨与后处理模型
+
+| 常量 | 用于 | 说明 |
+| --- | --- | --- |
+| `TextureVersion.V3_5` / `V3_0` / `V2_5` | 生成接口的 `texture_version`、`textureModel` 的 `model` | `TextureQuality.FAST` 和 `delight` 只能配合 `V3_5` |
+| `RigModel.V1_0` / `V2_5` / `V3_0` | `rigModel` | 未设置 `model` 时 `rigModel` 会发送 `V3_0`。只有 V3.0 支持 `RigType.OTHERS` 以及 `actorcore` / `unity` / `unreal` / `vrm` 骨骼规范 |
+| `DecimateModel.V1_0` / `V2_0` / `V3_0` | `decimateMesh` | 服务端默认 V2.0；`smart_uv` 只能配合 V3.0 |
+| `SegmentModel.V1` / `V2` | `segmentMesh` | `segmentation_granularity`、`split_by_connectivity`、`ref_image` 只在 V2（Beta）生效 |
+| `CompletionMode.AI_COMPLETION` / `QUICK_CAP` | `completeMesh` | AI 补全（默认）或快速封口 |
+| `FbxPreset.BLENDER` / `MAX_3DS` / `MIXAMO` / `BAKE_SCALE` | `convertModel` | FBX 兼容性预设 |
+
+重新贴图使用嵌套的 `texture_prompt`。`text`、`image`、`images` 三者互斥，`style_image` 只能和 `text` 搭配：
+
+```js
+await client.textureModel({
+  input: modelId,
+  model: TextureVersion.V3_5,
+  texture_prompt: { text: 'weathered red paint' },
+});
+```
+
+旧的顶层字段 `text_prompt`、`image_prompt`、`style_image` 已废弃。服务端会忽略顶层的这几个字段，所以 `textureModel` 会自动把它们移进 `texture_prompt`；1.0 版会删除。
 
 ### 生图模型（`model` 参数）
 

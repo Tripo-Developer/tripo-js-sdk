@@ -11,7 +11,7 @@
  *   console.log(task.output.model_url);
  */
 
-export { TripoClient } from './client.js';
+export { TripoClient, MAX_LIST_TASKS } from './client.js';
 
 export {
   DEFAULT_BASE_URL,
@@ -20,6 +20,13 @@ export {
   Animation,
   RigType,
   RigSpec,
+  RigModel,
+  TextureVersion,
+  DecimateModel,
+  SegmentModel,
+  SegmentationGranularity,
+  CompletionMode,
+  FbxPreset,
   ModelVersion,
   ImageModel,
   ImageQuality,

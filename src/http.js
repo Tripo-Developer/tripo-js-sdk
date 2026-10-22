@@ -206,6 +206,7 @@ export class HttpClient {
             message: parsed.message,
             suggestion: parsed.suggestion,
             status: response.status,
+            requestId: parsed.request_id,
           });
         }
         throw new TripoRequestError(`HTTP ${response.status} ${response.statusText}`, {
@@ -225,6 +226,7 @@ export class HttpClient {
           message: payload.message,
           suggestion: payload.suggestion,
           status: response.status,
+          requestId: payload.request_id,
         });
       }
       return 'data' in payload ? payload.data : payload;

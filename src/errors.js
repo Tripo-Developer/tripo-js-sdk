@@ -44,17 +44,20 @@ export class TripoRequestError extends TripoError {
 
 export class TripoAPIError extends TripoError {
   /**
-   * @param {{ code: number, message?: string, suggestion?: string, status?: number }} payload
+   * @param {{ code: number, message?: string, suggestion?: string, status?: number, requestId?: string }} payload
    */
-  constructor({ code, message, suggestion, status }) {
-    const parts = [`Tripo API error (code=${code})`];
-    if (message) parts.push(message);
-    if (suggestion) parts.push(`— ${suggestion}`);
-    super(parts.join(': '));
+  constructor({ code, message, suggestion, status, requestId }) {
+    let text = `Tripo API error (code=${code})`;
+    if (message) text += `: ${message}`;
+    if (suggestion) text += ` — ${suggestion}`;
+    if (requestId) text += ` (request_id=${requestId})`;
+    super(text);
     this.name = 'TripoAPIError';
     this.code = code;
     this.suggestion = suggestion;
     this.status = status;
+    /** Identifies the failed request; quote it when contacting Tripo3D support. */
+    this.requestId = requestId;
   }
 }
 

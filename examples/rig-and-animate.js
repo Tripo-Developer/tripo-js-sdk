@@ -13,6 +13,7 @@ import {
   TripoClient,
   Animation,
   ModelVersion,
+  RigModel,
   RigSpec,
   TaskStatus,
 } from '../src/index.js';
@@ -56,6 +57,7 @@ console.log(`  → riggable=true, rig_type=${rigType}`);
 // 3. Attach the skeleton (use Mixamo naming so it drops into Unity/Unreal).
 const rigTaskId = await client.rigModel({
   input: modelTaskId,
+  model: RigModel.V3_0,
   rig_type: rigType,
   spec: RigSpec.MIXAMO,
 });

@@ -40,6 +40,40 @@ export function toFileDescriptor(input) {
   throw new TypeError('Unsupported file input. Provide a URL, file_token, task_id, or a descriptor object.');
 }
 
+const VIEWS = ['front', 'left', 'back', 'right'];
+
+/**
+ * Normalise a view-keyed image set into the `[{ front: … }, { back: … }]`
+ * list the API expects. Accepts either an object keyed by view
+ * (`{ front, left, back, right }`, unset or `null` views skipped) or an
+ * array of single-key objects. The front view is required, along with at
+ * least one other.
+ *
+ * @param {Record<string, any> | Array<Record<string, any>>} views
+ * @param {string} where  name used in error messages
+ * @returns {Array<Record<string, any>>}
+ */
+export function toViewList(views, where) {
+  const entries = Array.isArray(views)
+    ? views.map((item) => {
+        const keys = item && typeof item === 'object' ? Object.keys(item) : [];
+        if (keys.length !== 1) {
+          throw new TypeError(`${where}: each item must be a single-key object such as { front: 'file_…' }.`);
+        }
+        return [keys[0], item[keys[0]]];
+      })
+    : Object.entries(views ?? {}).filter(([, file]) => file != null);
+  const seen = new Set();
+  for (const [view] of entries) {
+    if (!VIEWS.includes(view)) throw new TypeError(`${where}: unknown view "${view}".`);
+    if (seen.has(view)) throw new TypeError(`${where}: view "${view}" given more than once.`);
+    seen.add(view);
+  }
+  if (!seen.has('front')) throw new TypeError(`${where}: the front view is required.`);
+  if (entries.length < 2) throw new RangeError(`${where}: at least 2 views are required.`);
+  return entries.map(([view, file]) => ({ [view]: toFileDescriptor(file) }));
+}
+
 /**
  * Sleep helper — used by the task poller.
  * @param {number} ms

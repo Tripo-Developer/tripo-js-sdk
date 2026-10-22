@@ -64,10 +64,90 @@ export const RigType = Object.freeze({
   OTHERS: 'others',
 });
 
-/** Rig specifications — controls bone naming/hierarchy conventions. */
+/**
+ * Rig specifications — controls bone naming/hierarchy conventions. Only
+ * honoured for `RigType.BIPED`. `ACTORCORE`, `UNITY`, `UNREAL` and `VRM`
+ * require `RigModel.V3_0`.
+ */
 export const RigSpec = Object.freeze({
   MIXAMO: 'mixamo',
   TRIPO: 'tripo',
+  ACTORCORE: 'actorcore',
+  UNITY: 'unity',
+  UNREAL: 'unreal',
+  VRM: 'vrm',
+});
+
+/**
+ * `model` values accepted by `POST /v3/animations/rig`. `V1_0` rigs bipeds
+ * only; `V2_5` and `V3_0` rig every `RigType`, and only `V3_0` accepts
+ * `RigType.OTHERS`.
+ */
+export const RigModel = Object.freeze({
+  V1_0: 'v1.0-20240301',
+  V2_5: 'v2.5-20260210',
+  V3_0: 'v3.0-20260909',
+});
+
+/**
+ * Texture models, selectable via `texture_version` on the 3D generation
+ * endpoints and via `model` on `POST /v3/models/texture`.
+ * `TextureQuality.FAST` and `delight` require `V3_5`.
+ */
+export const TextureVersion = Object.freeze({
+  V3_5: 'v3.5-20260815',
+  V3_0: 'v3.0-20250812',
+  V2_5: 'v2.5-20250123',
+});
+
+/**
+ * `model` values accepted by `POST /v3/mesh/decimate`. The server defaults
+ * to `V2_0`. `smart_uv` requires `V3_0`, and `V1_0` accepts neither `bake`
+ * nor `part_names`.
+ */
+export const DecimateModel = Object.freeze({
+  V1_0: 'v1.0',
+  V2_0: 'v2.0',
+  V3_0: 'v3.0',
+});
+
+/**
+ * `model` values accepted by `POST /v3/mesh/segment`. The server defaults
+ * to `V1`; `segmentation_granularity`, `split_by_connectivity` and
+ * `ref_image` require `V2` (beta).
+ */
+export const SegmentModel = Object.freeze({
+  V1: 'v1.0-20250506',
+  V2: 'v2.0-20260430',
+});
+
+/** `segmentation_granularity` of `POST /v3/mesh/segment`; defaults to `BALANCED`. */
+export const SegmentationGranularity = Object.freeze({
+  SIMPLE: 'simple',
+  BALANCED: 'balanced',
+  DETAILED: 'detailed',
+});
+
+/**
+ * `completion_mode` of `POST /v3/mesh/complete`. `AI_COMPLETION` (the
+ * default) fills missing regions with generated geometry; `QUICK_CAP`
+ * closes open boundaries without AI generation.
+ */
+export const CompletionMode = Object.freeze({
+  AI_COMPLETION: 'ai_completion',
+  QUICK_CAP: 'quick_cap',
+});
+
+/**
+ * `fbx_preset` compatibility profile of `POST /v3/models/convert`; defaults
+ * to `BLENDER`. `BAKE_SCALE` bakes the scale transform into the geometry
+ * instead of keeping it on the node transform.
+ */
+export const FbxPreset = Object.freeze({
+  BLENDER: 'blender',
+  MAX_3DS: '3dsmax',
+  MIXAMO: 'mixamo',
+  BAKE_SCALE: 'bake_scale',
 });
 
 /** `model` values accepted by the 3D generation endpoints. */
@@ -93,6 +173,8 @@ export const ModelVersion = Object.freeze({
  * string during migration if you still need them.
  */
 export const ImageModel = Object.freeze({
+  /** The text-to-image default; image-to-image rejects it. */
+  SEEDREAM_V4: 'seedream_v4',
   SEEDREAM_V5: 'seedream_v5',
   BANANA: 'banana',
   BANANA_PRO: 'banana_pro',
@@ -191,8 +273,13 @@ export const ExportOrientation = Object.freeze({
   MINUS_Y: '-y',
 });
 
-/** `texture_quality` levels for 3D generation. */
+/**
+ * `texture_quality` levels for 3D generation and re-texturing. `FAST`
+ * requires `TextureVersion.V3_5`; other texture models reject it with code
+ * 1004 rather than falling back.
+ */
 export const TextureQuality = Object.freeze({
+  FAST: 'fast',
   STANDARD: 'standard',
   DETAILED: 'detailed',
   EXTREME: 'extreme',

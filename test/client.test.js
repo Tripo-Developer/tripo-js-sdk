@@ -329,12 +329,18 @@ test('API-level error responses raise TripoAPIError with code/message', async ()
       code: 2010,
       message: 'Insufficient credits',
       suggestion: 'Please top up your account',
+      request_id: 'req_123',
     }),
   });
   const client = new TripoClient({ apiKey: 'k', fetch: fn });
   await assert.rejects(
     client.textToModel({ prompt: 'a cat' }),
-    (err) => err instanceof TripoAPIError && err.code === 2010 && /Insufficient credits/.test(err.message)
+    (err) =>
+      err instanceof TripoAPIError &&
+      err.code === 2010 &&
+      err.requestId === 'req_123' &&
+      err.message ===
+        'Tripo API error (code=2010): Insufficient credits — Please top up your account (request_id=req_123)'
   );
 });
 
@@ -365,7 +371,7 @@ test('rigCheck + rigModel + retargetAnimation build correct payloads', async () 
   assert.equal(rig, 'rig_1');
   assert.equal(anim, 'anim_1');
   assert.deepEqual(seen[0][1], { input: 'task_src' });
-  assert.deepEqual(seen[1][1], { input: 'task_src', rig_type: 'biped', spec: 'mixamo' });
+  assert.deepEqual(seen[1][1], { input: 'task_src', rig_type: 'biped', spec: 'mixamo', model: 'v3.0-20260909' });
   assert.deepEqual(seen[2][1], {
     input: 'rig_1',
     animations: ['preset:walk', 'preset:idle'],

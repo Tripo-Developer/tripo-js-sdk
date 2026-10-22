@@ -11,9 +11,12 @@
  */
 
 import { HttpClient } from './http.js';
-import { DEFAULT_BASE_URL, TaskStatus, TERMINAL_STATUSES } from './constants.js';
+import { DEFAULT_BASE_URL, ModelVersion, RigModel, TaskStatus, TERMINAL_STATUSES } from './constants.js';
 import { TripoTaskError, TripoTimeoutError } from './errors.js';
-import { compact, sleep, toFileDescriptor } from './utils.js';
+import { compact, sleep, toFileDescriptor, toViewList } from './utils.js';
+
+/** The most task IDs `POST /v3/tasks/list` accepts per call. */
+export const MAX_LIST_TASKS = 100;
 
 export class TripoClient {
   /**
@@ -89,18 +92,26 @@ export class TripoClient {
   }
 
   /**
-   * POST /v3/tasks/list — batch query multiple tasks in one round trip.
+   * POST /v3/tasks/list — batch query up to `MAX_LIST_TASKS` tasks in one
+   * round trip. `tasks` is keyed by task_id; IDs the server cannot find
+   * (unknown, expired, or created with a different API key) are listed in
+   * `missed` rather than raising an error.
+   *
    * @param {string[]} taskIds
-   * @returns {Promise<{ tasks: import('./types.js').Task[] }>}
+   * @returns {Promise<{ tasks: Record<string, import('./types.js').Task>, missed: string[] }>}
    */
-  listTasks(taskIds) {
+  async listTasks(taskIds) {
     if (!Array.isArray(taskIds) || taskIds.length === 0) {
       throw new TypeError('listTasks: `taskIds` must be a non-empty array.');
     }
-    return this.http.request('/tasks/list', {
+    if (taskIds.length > MAX_LIST_TASKS) {
+      throw new RangeError(`listTasks: at most ${MAX_LIST_TASKS} task IDs per call, got ${taskIds.length}.`);
+    }
+    const data = await this.http.request('/tasks/list', {
       method: 'POST',
       json: { task_ids: taskIds },
     });
+    return { ...data, tasks: data?.tasks ?? {}, missed: data?.missed ?? [] };
   }
 
   /**
@@ -150,6 +161,9 @@ export class TripoClient {
   /**
    * POST /v3/generation/text-to-model
    *
+   * `model` defaults to `ModelVersion.H3_1` when unset: the API currently
+   * rejects generation requests that omit it.
+   *
    * @param {{
    *   prompt: string,
    *   model?: string,
@@ -159,7 +173,7 @@ export class TripoClient {
    *   texture_seed?: number,
    *   texture?: boolean,
    *   pbr?: boolean,
-   *   texture_quality?: 'standard' | 'detailed' | 'extreme',
+   *   texture_quality?: 'fast' | 'standard' | 'detailed' | 'extreme',
    *   geometry_quality?: 'standard' | 'detailed',
    *   face_limit?: number,
    *   auto_size?: boolean,
@@ -171,6 +185,8 @@ export class TripoClient {
    *   compress?: string,
    *   export_uv?: boolean,
    *   export_orientation?: '+x' | '-x' | '+y' | '-y',
+   *   texture_version?: string,
+   *   delight?: boolean,
    *   style?: string,
    *   [key: string]: any,
    * }} params
@@ -178,12 +194,18 @@ export class TripoClient {
    */
   async textToModel(params) {
     if (!params?.prompt) throw new TypeError('textToModel: `prompt` is required.');
-    const { data, task_id } = await this.#createTask('/generation/text-to-model', params);
+    const { data, task_id } = await this.#createTask('/generation/text-to-model', {
+      ...params,
+      model: params.model ?? ModelVersion.H3_1,
+    });
     return task_id ?? data?.task_id;
   }
 
   /**
    * POST /v3/generation/image-to-model
+   *
+   * `model` defaults to `ModelVersion.H3_1` when unset, as for
+   * `textToModel`.
    *
    * @param {{
    *   input: string | { file_token?: string, url?: string, object?: { bucket: string, key: string } },
@@ -193,7 +215,7 @@ export class TripoClient {
    *   texture_seed?: number,
    *   texture?: boolean,
    *   pbr?: boolean,
-   *   texture_quality?: 'standard' | 'detailed' | 'extreme',
+   *   texture_quality?: 'fast' | 'standard' | 'detailed' | 'extreme',
    *   texture_alignment?: 'original_image' | 'geometry',
    *   geometry_quality?: 'standard' | 'detailed',
    *   face_limit?: number,
@@ -207,6 +229,8 @@ export class TripoClient {
    *   compress?: string,
    *   export_uv?: boolean,
    *   export_orientation?: '+x' | '-x' | '+y' | '-y',
+   *   texture_version?: string,
+   *   delight?: boolean,
    *   style?: string,
    *   [key: string]: any,
    * }} params
@@ -218,7 +242,7 @@ export class TripoClient {
     if (!descriptor) {
       throw new TypeError('imageToModel: `input` is required (url, file_token, or task_id).');
     }
-    const payload = { input: toFileDescriptor(descriptor), ...rest };
+    const payload = { input: toFileDescriptor(descriptor), ...rest, model: rest.model ?? ModelVersion.H3_1 };
     const { task_id } = await this.#createTask('/generation/image-to-model', payload);
     return task_id;
   }
@@ -226,32 +250,43 @@ export class TripoClient {
   /**
    * POST /v3/generation/multiview-to-model
    *
-   * `inputs` must contain exactly 4 items in [front, left, back, right]
-   * order. The front view is mandatory and at least 2 views are required;
-   * pass `null` for the ones you want to skip.
+   * Provide exactly one of:
+   *   - `views` (recommended): 2 to 4 images keyed by angle, e.g.
+   *     `{ front: 'file_a', back: 'https://…' }`. The front view is required.
+   *   - `inputs`: exactly 4 items in [front, left, back, right] order, with
+   *     `null` for the views to skip. The front view and at least one other
+   *     are required.
+   *   - `input_task_id`: reuse the 4-view output of an earlier
+   *     `imageToMultiview` or `editMultiview` task.
    *
-   * To reuse the 4-view output of an earlier `imageToMultiview` or
-   * `editMultiview` task, pass its id as `input_task_id` instead.
+   * `model` defaults to `ModelVersion.H3_1` when unset, as for
+   * `textToModel`.
    *
    * @param {{
+   *   views?: Partial<Record<'front' | 'left' | 'back' | 'right', any>>,
    *   inputs?: Array<string | { file_token?: string, url?: string, object?: object } | null>,
    *   input_task_id?: string,
    *   model?: string,
+   *   texture_version?: string,
+   *   delight?: boolean,
    *   [key: string]: any,
    * }} params
    * @returns {Promise<string>} task_id
    */
   async multiviewToModel(params = {}) {
-    const { inputs, input_task_id, ...rest } = params;
-    if (!inputs && !input_task_id) {
-      throw new TypeError('multiviewToModel: provide `inputs` (length 4) or `input_task_id`.');
+    const { views, inputs, input_task_id, ...rest } = params;
+    const given = [views, inputs, input_task_id].filter((v) => v != null).length;
+    if (given === 0) {
+      throw new TypeError('multiviewToModel: provide `views`, `inputs` (length 4) or `input_task_id`.');
     }
-    if (inputs && input_task_id) {
-      throw new TypeError('multiviewToModel: `inputs` and `input_task_id` are mutually exclusive.');
+    if (given > 1) {
+      throw new TypeError('multiviewToModel: `views`, `inputs` and `input_task_id` are mutually exclusive.');
     }
 
-    const payload = { ...rest };
-    if (inputs) {
+    const payload = { ...rest, model: rest.model ?? ModelVersion.H3_1 };
+    if (views) {
+      payload.inputs = toViewList(views, 'multiviewToModel: `views`');
+    } else if (inputs) {
       if (inputs.length !== 4) {
         throw new RangeError('multiviewToModel: `inputs` must contain exactly 4 items [front, left, back, right].');
       }
@@ -399,28 +434,55 @@ export class TripoClient {
   /**
    * POST /v3/models/texture — re-texture an existing model.
    *
+   * `texture_prompt` guides the new texture: `text`, `image` and `images`
+   * are mutually exclusive, and `style_image` may only accompany `text`.
+   * `images` takes 2 to 4 reference images keyed by angle, like
+   * `multiviewToModel`'s `views`. The prompt may be omitted for models
+   * generated by Tripo, which then reuse their original prompt.
+   *
+   * The top-level `text_prompt`, `image_prompt` and `style_image` fields
+   * are deprecated: the API ignores them, so this method moves them into
+   * `texture_prompt`. They will be removed in 1.0.
+   *
    * @param {{
    *   input: string,
+   *   model?: string,
+   *   texture_prompt?: {
+   *     text?: string,
+   *     image?: any,
+   *     images?: Partial<Record<'front' | 'left' | 'back' | 'right', any>>,
+   *     style_image?: any,
+   *   },
    *   texture?: boolean,
    *   pbr?: boolean,
    *   model_seed?: number,
    *   texture_seed?: number,
-   *   texture_quality?: 'standard' | 'detailed',
+   *   texture_quality?: 'fast' | 'standard' | 'detailed',
    *   texture_alignment?: 'original_image' | 'geometry',
-   *   text_prompt?: string,
-   *   image_prompt?: any,
-   *   style_image?: any,
+   *   delight?: boolean,
    *   compress?: string,
    *   bake?: boolean,
    *   part_names?: string[],
+   *   text_prompt?: string,
+   *   image_prompt?: any,
+   *   style_image?: any,
    *   [k: string]: any,
    * }} params
    */
   async textureModel(params) {
     if (!params?.input) throw new TypeError('textureModel: `input` (source task_id) is required.');
-    const payload = { ...params };
-    if (params.image_prompt) payload.image_prompt = toFileDescriptor(params.image_prompt);
-    if (params.style_image) payload.style_image = toFileDescriptor(params.style_image);
+    const { text_prompt, image_prompt, style_image, texture_prompt, ...rest } = params;
+    let prompt = texture_prompt;
+    if (text_prompt != null || image_prompt != null || style_image != null) {
+      if (texture_prompt != null) {
+        throw new TypeError(
+          'textureModel: the deprecated `text_prompt`, `image_prompt` and `style_image` fields cannot be combined with `texture_prompt`.'
+        );
+      }
+      prompt = { text: text_prompt, image: image_prompt, style_image };
+    }
+    const payload = { ...rest };
+    if (prompt != null) payload.texture_prompt = normalizeTexturePrompt(prompt);
     const { task_id } = await this.#createTask('/models/texture', payload);
     return task_id;
   }
@@ -443,6 +505,13 @@ export class TripoClient {
    *   force_symmetry?: boolean,
    *   bake?: boolean,
    *   part_names?: string[],
+   *   // Only OBJ and GLTF honour `export_vertex_colors`.
+   *   export_vertex_colors?: boolean,
+   *   scale_factor?: number,
+   *   // Strips root motion from animated models.
+   *   animate_in_place?: boolean,
+   *   export_orientation?: '+x' | '-x' | '+y' | '-y',
+   *   fbx_preset?: 'blender' | '3dsmax' | 'mixamo' | 'bake_scale',
    *   [k: string]: any,
    * }} params
    */
@@ -455,7 +524,20 @@ export class TripoClient {
 
   /**
    * POST /v3/mesh/segment — semantic segmentation of a mesh.
-   * @param {{ input: string, model?: string, [k: string]: any }} params
+   *
+   * `segmentation_granularity`, `split_by_connectivity` (server default
+   * `true`) and `ref_image` only take effect with `SegmentModel.V2`; when
+   * `ref_image` (a file_token or URL, such as a segmentation mask) is set
+   * the other two are ignored.
+   *
+   * @param {{
+   *   input: string,
+   *   model?: string,
+   *   segmentation_granularity?: 'simple' | 'balanced' | 'detailed',
+   *   split_by_connectivity?: boolean,
+   *   ref_image?: string,
+   *   [k: string]: any,
+   * }} params
    */
   async segmentMesh(params) {
     if (!params?.input) throw new TypeError('segmentMesh: `input` is required.');
@@ -465,7 +547,13 @@ export class TripoClient {
 
   /**
    * POST /v3/mesh/complete — mesh completion / repair.
-   * @param {{ input: string, model?: string, part_names?: string[], [k: string]: any }} params
+   * @param {{
+   *   input: string,
+   *   model?: string,
+   *   part_names?: string[],
+   *   completion_mode?: 'ai_completion' | 'quick_cap',
+   *   [k: string]: any,
+   * }} params
    */
   async completeMesh(params) {
     if (!params?.input) throw new TypeError('completeMesh: `input` is required.');
@@ -474,8 +562,20 @@ export class TripoClient {
   }
 
   /**
-   * POST /v3/mesh/decimate — retopology / face-count reduction.
-   * @param {{ input: string, model?: string, face_limit?: number, quad?: boolean, bake?: boolean, part_names?: string[], [k: string]: any }} params
+   * POST /v3/mesh/decimate — retopology / face-count reduction. Only
+   * `DecimateModel.V3_0` accepts `smart_uv`; other models reject the
+   * request with code 1004.
+   *
+   * @param {{
+   *   input: string,
+   *   model?: string,
+   *   face_limit?: number,
+   *   quad?: boolean,
+   *   bake?: boolean,
+   *   part_names?: string[],
+   *   smart_uv?: boolean,
+   *   [k: string]: any,
+   * }} params
    */
   async decimateMesh(params) {
     if (!params?.input) throw new TypeError('decimateMesh: `input` is required.');
@@ -526,17 +626,24 @@ export class TripoClient {
   /**
    * POST /v3/animations/rig — attach a skeleton to a model.
    *
+   * `model` defaults to `RigModel.V3_0` when unset: the API currently
+   * rejects rig requests that omit it.
+   *
    * @param {{
    *   input: string,
+   *   model?: string,
    *   rig_type?: string,
-   *   spec?: 'mixamo' | 'tripo',
+   *   spec?: 'mixamo' | 'tripo' | 'actorcore' | 'unity' | 'unreal' | 'vrm',
    *   out_format?: 'glb' | 'fbx',
    *   [k: string]: any,
    * }} params
    */
   async rigModel(params) {
     if (!params?.input) throw new TypeError('rigModel: `input` (source task_id) is required.');
-    const { task_id } = await this.#createTask('/animations/rig', params);
+    const { task_id } = await this.#createTask('/animations/rig', {
+      ...params,
+      model: params.model ?? RigModel.V3_0,
+    });
     return task_id;
   }
 
@@ -609,6 +716,24 @@ export class TripoClient {
     const payload = compact(params ?? {});
     return this.http.request(path, { method: 'POST', json: payload });
   }
+}
+
+function normalizeTexturePrompt(prompt) {
+  const { text, image, images, style_image, ...rest } = prompt;
+  const kinds = [text, image, images].filter((v) => v != null && v !== '').length;
+  if (kinds > 1) {
+    throw new TypeError('textureModel: `texture_prompt.text`, `image` and `images` are mutually exclusive.');
+  }
+  if (style_image != null && !text) {
+    throw new TypeError('textureModel: `texture_prompt.style_image` requires `text`.');
+  }
+  return compact({
+    ...rest,
+    text: text || undefined,
+    image: image != null ? toFileDescriptor(image) : undefined,
+    images: images != null ? toViewList(images, 'textureModel: `texture_prompt.images`') : undefined,
+    style_image: style_image != null ? toFileDescriptor(style_image) : undefined,
+  });
 }
 
 function extractModelUrl(task) {

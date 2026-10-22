@@ -99,7 +99,7 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | --- | --- | --- |
 | `textToModel(params)` | `POST /generation/text-to-model` | Text → 3D model |
 | `imageToModel(params)` | `POST /generation/image-to-model` | Single image → 3D model |
-| `multiviewToModel(params)` | `POST /generation/multiview-to-model` | 4 views [front,left,back,right] → 3D model |
+| `multiviewToModel(params)` | `POST /generation/multiview-to-model` | 2–4 views (keyed by angle via `views`, or positional `inputs` [front, left, back, right]) → 3D model |
 | `textToImage(params)` | `POST /generation/text-to-image` | Concept image from text |
 | `imageToImage(params)` | `POST /generation/image-to-image` | Image style / edit |
 | `imageToMultiview(params)` | `POST /generation/image-to-multiview` | Image → 4-view sheet |
@@ -109,7 +109,7 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `textureModel(params)` | `POST /models/texture` | Re-texture an existing model |
+| `textureModel(params)` | `POST /models/texture` | Re-texture an existing model, guided by `texture_prompt` |
 | `convertModel(params)` | `POST /models/convert` | Convert to GLTF / FBX / OBJ / STL / USDZ / 3MF |
 | `segmentMesh(params)` | `POST /mesh/segment` | Semantic segmentation |
 | `completeMesh(params)` | `POST /mesh/complete` | Mesh completion / repair |
@@ -121,7 +121,7 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `rigCheck(params)` | `POST /animations/rig-check` | Detect whether a model is riggable |
-| `rigModel(params)` | `POST /animations/rig` | Attach a skeleton |
+| `rigModel(params)` | `POST /animations/rig` | Attach a skeleton (sends `RigModel.V3_0` when `model` is unset) |
 | `retargetAnimation(params)` | `POST /animations/retarget` | Apply preset animations |
 
 ### Utility
@@ -129,7 +129,7 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `getTask(taskId)` | `GET /tasks/{task_id}` | Fetch a task snapshot |
-| `listTasks(taskIds)` | `POST /tasks/list` | Batch task query |
+| `listTasks(taskIds)` | `POST /tasks/list` | Batch-query up to 100 tasks; returns `tasks` keyed by task_id plus the `missed` IDs |
 | `waitForTask(taskId, opts?)` | — | Poll until terminal state |
 | `run(fn, params, waitOpts?)` | — | `waitForTask(fn(params))` combo |
 | `uploadFile(blob, opts?)` | `POST /files` | Upload a raw file and get a `file_token` |
@@ -194,7 +194,7 @@ const modelId = await client.imageToModel({
 
 ```js
 import {
-  TripoClient, Animation, ModelVersion, RigSpec, TaskStatus,
+  TripoClient, Animation, ModelVersion, RigModel, RigSpec, TaskStatus,
 } from '@vastai/tripo-sdk';
 
 const client = new TripoClient();
@@ -216,6 +216,7 @@ if (!check.output.riggable) throw new Error('Model is not riggable');
 // 3. Attach skeleton (Mixamo-compatible bones → drop into Unity/Unreal)
 const rigId = await client.rigModel({
   input: modelId,
+  model: RigModel.V3_0,
   rig_type: check.output.rig_type,
   spec: RigSpec.MIXAMO,
 });
@@ -247,7 +248,7 @@ try {
   // task.output.model_url ...
 } catch (err) {
   if (err instanceof TripoAPIError) {
-    console.error(`API error ${err.code}: ${err.message} — ${err.suggestion}`);
+    console.error(`API error ${err.code}: ${err.message} — ${err.suggestion} (request_id=${err.requestId})`);
   } else if (err instanceof TripoTaskError) {
     console.error(`Task ${err.task.task_id} failed:`, err.errorMessage);
   } else if (err instanceof TripoTimeoutError) {
@@ -321,13 +322,36 @@ OutputFormat.FBX           // 'FBX'
 
 | Constant | Value | Notes |
 | --- | --- | --- |
-| `ModelVersion.H3_1` | `v3.1-20260211` | Latest, best quality (default) |
+| `ModelVersion.H3_1` | `v3.1-20260211` | Latest, best quality. `textToModel`, `imageToModel` and `multiviewToModel` send it when `model` is unset |
 | `ModelVersion.H3_0` | `v3.0-20250812` | Stable, advanced features |
 | `ModelVersion.H2_5` | `v2.5-20250123` | Legacy; does not accept `geometry_quality` |
 | `ModelVersion.P1` | `P1-20260311` | Low-poly, clean topology |
 | `ModelVersion.P2` | `P2-20260801` | Next-gen P series, quad output. Preview |
 
 `quad` is accepted only by `ModelVersion.P2` within the P series — sending it with `ModelVersion.P1` returns a `400`. P1 also rejects `smart_low_poly`, `generate_parts`, and `geometry_quality`. Enabling `quad` also forces the output format to **FBX** instead of GLB, so derive the file extension from `model_url` rather than assuming `.glb` — use `modelFilename(downloaded, name)` for that.
+
+### Texture, rigging and post-processing models
+
+| Constant | Used by | Notes |
+| --- | --- | --- |
+| `TextureVersion.V3_5` / `V3_0` / `V2_5` | `texture_version` on the generation endpoints, `model` on `textureModel` | `TextureQuality.FAST` and `delight` require `V3_5` |
+| `RigModel.V1_0` / `V2_5` / `V3_0` | `rigModel` | `rigModel` sends `V3_0` when `model` is unset. Only V3.0 accepts `RigType.OTHERS` and the `actorcore` / `unity` / `unreal` / `vrm` specs |
+| `DecimateModel.V1_0` / `V2_0` / `V3_0` | `decimateMesh` | Server default V2.0; `smart_uv` requires V3.0 |
+| `SegmentModel.V1` / `V2` | `segmentMesh` | `segmentation_granularity`, `split_by_connectivity` and `ref_image` require V2 (beta) |
+| `CompletionMode.AI_COMPLETION` / `QUICK_CAP` | `completeMesh` | AI completion (default) or a fast cap of open boundaries |
+| `FbxPreset.BLENDER` / `MAX_3DS` / `MIXAMO` / `BAKE_SCALE` | `convertModel` | FBX compatibility profile |
+
+Re-texturing takes a nested `texture_prompt`. `text`, `image` and `images` are mutually exclusive, and `style_image` only goes with `text`:
+
+```js
+await client.textureModel({
+  input: modelId,
+  model: TextureVersion.V3_5,
+  texture_prompt: { text: 'weathered red paint' },
+});
+```
+
+The old top-level `text_prompt`, `image_prompt` and `style_image` fields are deprecated. The API ignores them at the top level, so `textureModel` moves them into `texture_prompt` for you; they will be removed in 1.0.
 
 ### Image generation models
 

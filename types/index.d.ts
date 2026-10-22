@@ -64,10 +64,77 @@ export const RigType: {
   readonly OTHERS: 'others';
 };
 
+/**
+ * Only honoured for `RigType.BIPED`. `ACTORCORE`, `UNITY`, `UNREAL` and
+ * `VRM` require `RigModel.V3_0`.
+ */
 export const RigSpec: {
   readonly MIXAMO: 'mixamo';
   readonly TRIPO: 'tripo';
+  readonly ACTORCORE: 'actorcore';
+  readonly UNITY: 'unity';
+  readonly UNREAL: 'unreal';
+  readonly VRM: 'vrm';
 };
+
+/**
+ * `model` values for `rigModel`. `V1_0` rigs bipeds only; `V2_5` and `V3_0`
+ * rig every `RigType`, and only `V3_0` accepts `RigType.OTHERS`.
+ */
+export const RigModel: {
+  readonly V1_0: 'v1.0-20240301';
+  readonly V2_5: 'v2.5-20260210';
+  readonly V3_0: 'v3.0-20260909';
+};
+
+/**
+ * Texture models, selectable via `texture_version` on the 3D generation
+ * endpoints and via `model` on `textureModel`. `TextureQuality.FAST` and
+ * `delight` require `V3_5`.
+ */
+export const TextureVersion: {
+  readonly V3_5: 'v3.5-20260815';
+  readonly V3_0: 'v3.0-20250812';
+  readonly V2_5: 'v2.5-20250123';
+};
+
+/** `model` values for `decimateMesh`; the server defaults to `V2_0`. */
+export const DecimateModel: {
+  readonly V1_0: 'v1.0';
+  readonly V2_0: 'v2.0';
+  readonly V3_0: 'v3.0';
+};
+
+/** `model` values for `segmentMesh`; the server defaults to `V1`. */
+export const SegmentModel: {
+  readonly V1: 'v1.0-20250506';
+  /** Beta. Required by the granularity, connectivity and reference-image options. */
+  readonly V2: 'v2.0-20260430';
+};
+
+export const SegmentationGranularity: {
+  readonly SIMPLE: 'simple';
+  readonly BALANCED: 'balanced';
+  readonly DETAILED: 'detailed';
+};
+
+export const CompletionMode: {
+  /** Fills missing regions with generated geometry (default). */
+  readonly AI_COMPLETION: 'ai_completion';
+  /** Closes open boundaries without AI generation. */
+  readonly QUICK_CAP: 'quick_cap';
+};
+
+export const FbxPreset: {
+  readonly BLENDER: 'blender';
+  readonly MAX_3DS: '3dsmax';
+  readonly MIXAMO: 'mixamo';
+  /** Bakes the scale transform into the geometry instead of the node transform. */
+  readonly BAKE_SCALE: 'bake_scale';
+};
+
+/** The most task IDs `listTasks` accepts per call. */
+export const MAX_LIST_TASKS: 100;
 
 export const ModelVersion: {
   readonly H3_1: 'v3.1-20260211';
@@ -78,6 +145,8 @@ export const ModelVersion: {
 };
 
 export const ImageModel: {
+  /** The text-to-image default; image-to-image rejects it. */
+  readonly SEEDREAM_V4: 'seedream_v4';
   readonly SEEDREAM_V5: 'seedream_v5';
   readonly BANANA: 'banana';
   readonly BANANA_PRO: 'banana_pro';
@@ -140,6 +209,8 @@ export const ExportOrientation: {
 };
 
 export const TextureQuality: {
+  /** Requires `TextureVersion.V3_5`; other texture models reject it. */
+  readonly FAST: 'fast';
   readonly STANDARD: 'standard';
   readonly DETAILED: 'detailed';
   readonly EXTREME: 'extreme';
@@ -175,6 +246,17 @@ export type AspectRatioValue = (typeof AspectRatio)[keyof typeof AspectRatio];
 export type ImageTemplateValue = (typeof ImageTemplate)[keyof typeof ImageTemplate];
 export type ExportOrientationValue = (typeof ExportOrientation)[keyof typeof ExportOrientation];
 export type ViewValue = (typeof View)[keyof typeof View];
+export type TextureQualityValue = (typeof TextureQuality)[keyof typeof TextureQuality];
+export type RigSpecValue = (typeof RigSpec)[keyof typeof RigSpec];
+
+/**
+ * 2 to 4 images keyed by angle, e.g. `{ front: 'file_a', back: 'https://…' }`.
+ * The front view is required. An array of single-key objects such as
+ * `[{ front: 'file_a' }, { back: 'file_b' }]` is accepted too.
+ */
+export type ViewImages =
+  | Partial<Record<ViewValue, FileInput | null>>
+  | Array<Partial<Record<ViewValue, FileInput>>>;
 
 export const OutputFormat: {
   readonly GLTF: 'GLTF';
@@ -292,6 +374,8 @@ export class TripoAPIError extends TripoError {
   code: number;
   suggestion?: string;
   status?: number;
+  /** Identifies the failed request; quote it when contacting Tripo3D support. */
+  requestId?: string;
 }
 
 export class TripoTaskError extends TripoError {
@@ -326,10 +410,33 @@ export interface WaitForTaskOptions {
   throwOnFailure?: boolean;
 }
 
+/** Result of `listTasks`. */
+export interface TaskList {
+  /** Snapshots of the tasks the server found, keyed by task_id. */
+  tasks: Record<string, Task>;
+  /** Requested IDs the server could not find: unknown, expired, or created with a different API key. */
+  missed: string[];
+}
+
 // ─── Generation param bags ──────────────────────────────────────────────────
 
-export interface TextToModelParams {
+/** Texture-model options shared by the 3D generation endpoints. */
+export interface TextureVersionParams {
+  /** See `TextureVersion`. The server picks the default for `model` when unset. */
+  texture_version?: string;
+  /**
+   * Removes baked-in lighting from the texture. The server defaults to
+   * `true`; it only takes effect with `TextureVersion.V3_5`.
+   */
+  delight?: boolean;
+}
+
+export interface TextToModelParams extends TextureVersionParams {
   prompt: string;
+  /**
+   * See `ModelVersion`. Defaults to `ModelVersion.H3_1` when unset: the API
+   * currently rejects generation requests that omit it.
+   */
   model?: string;
   negative_prompt?: string;
   image_seed?: number;
@@ -337,7 +444,7 @@ export interface TextToModelParams {
   texture_seed?: number;
   texture?: boolean;
   pbr?: boolean;
-  texture_quality?: 'standard' | 'detailed';
+  texture_quality?: TextureQualityValue;
   geometry_quality?: 'standard' | 'detailed';
   face_limit?: number;
   auto_size?: boolean;
@@ -356,16 +463,20 @@ export interface TextToModelParams {
   [key: string]: any;
 }
 
-export interface ImageToModelParams {
+export interface ImageToModelParams extends TextureVersionParams {
   /** A public URL, a `file_token`, or the `task_id` of an earlier image task. */
   input: FileInput;
+  /**
+   * See `ModelVersion`. Defaults to `ModelVersion.H3_1` when unset: the API
+   * currently rejects generation requests that omit it.
+   */
   model?: string;
   enable_image_autofix?: boolean;
   model_seed?: number;
   texture_seed?: number;
   texture?: boolean;
   pbr?: boolean;
-  texture_quality?: 'standard' | 'detailed';
+  texture_quality?: TextureQualityValue;
   texture_alignment?: 'original_image' | 'geometry';
   geometry_quality?: 'standard' | 'detailed';
   face_limit?: number;
@@ -386,7 +497,9 @@ export interface ImageToModelParams {
   [key: string]: any;
 }
 
-export interface MultiviewToModelParams {
+export interface MultiviewToModelParams extends TextureVersionParams {
+  /** 2 to 4 images keyed by angle (recommended). Mutually exclusive with `inputs` and `input_task_id`. */
+  views?: ViewImages;
   /**
    * Exactly 4 views in [front, left, back, right] order. The front view is
    * mandatory and at least 2 views are required; pass `null` to skip one.
@@ -394,6 +507,10 @@ export interface MultiviewToModelParams {
   inputs?: Array<FileInput | null | undefined>;
   /** Reuse the 4-view output of an `imageToMultiview` or `editMultiview` task. */
   input_task_id?: string;
+  /**
+   * See `ModelVersion`. Defaults to `ModelVersion.H3_1` when unset: the API
+   * currently rejects generation requests that omit it.
+   */
   model?: string;
   texture_alignment?: 'original_image' | 'geometry';
   orientation?: 'default' | 'align_image';
@@ -401,7 +518,7 @@ export interface MultiviewToModelParams {
   texture_seed?: number;
   texture?: boolean;
   pbr?: boolean;
-  texture_quality?: 'standard' | 'detailed' | 'extreme';
+  texture_quality?: TextureQualityValue;
   geometry_quality?: 'standard' | 'detailed';
   face_limit?: number;
   auto_size?: boolean;
@@ -487,23 +604,95 @@ export interface ConvertModelParams {
   force_symmetry?: boolean;
   bake?: boolean;
   part_names?: string[];
+  /** Only OBJ and GLTF honour this. */
+  export_vertex_colors?: boolean;
+  /** Uniform output scale; the server defaults to 1. */
+  scale_factor?: number;
+  /** Strips root motion from animated models. */
+  animate_in_place?: boolean;
+  export_orientation?: ExportOrientationValue;
+  fbx_preset?: (typeof FbxPreset)[keyof typeof FbxPreset];
   [key: string]: any;
 }
 
+/**
+ * Guides `textureModel`. `text`, `image` and `images` are mutually
+ * exclusive, and `style_image` may only accompany `text`.
+ */
+export interface TexturePrompt {
+  text?: string;
+  /** A single reference image. */
+  image?: FileInput;
+  /** 2 to 4 reference images keyed by angle. */
+  images?: ViewImages;
+  /** A style reference used together with `text`. */
+  style_image?: FileInput;
+}
+
 export interface TextureModelParams {
+  /** The task_id of a Tripo-generated or imported model. */
   input: string;
+  /** See `TextureVersion`; the server defaults to `TextureVersion.V3_0`. */
+  model?: string;
+  /** May be omitted for models generated by Tripo, which then reuse their original prompt. */
+  texture_prompt?: TexturePrompt;
   texture?: boolean;
   pbr?: boolean;
   model_seed?: number;
   texture_seed?: number;
-  texture_quality?: 'standard' | 'detailed';
+  texture_quality?: TextureQualityValue;
   texture_alignment?: 'original_image' | 'geometry';
-  text_prompt?: string;
-  image_prompt?: FileInput;
-  style_image?: FileInput;
+  /**
+   * Removes baked-in lighting from the texture. The server defaults to
+   * `true`; it only takes effect with `TextureVersion.V3_5`.
+   */
+  delight?: boolean;
   compress?: string;
   bake?: boolean;
   part_names?: string[];
+  /** @deprecated Use `texture_prompt.text`. Moved there automatically; removed in 1.0. */
+  text_prompt?: string;
+  /** @deprecated Use `texture_prompt.image`. Moved there automatically; removed in 1.0. */
+  image_prompt?: FileInput;
+  /** @deprecated Use `texture_prompt.style_image`. Moved there automatically; removed in 1.0. */
+  style_image?: FileInput;
+  [key: string]: any;
+}
+
+export interface SegmentMeshParams {
+  input: string;
+  /** See `SegmentModel`. */
+  model?: string;
+  /** `SegmentModel.V2` only. */
+  segmentation_granularity?: (typeof SegmentationGranularity)[keyof typeof SegmentationGranularity];
+  /** `SegmentModel.V2` only; splits along connected components. The server defaults to `true`. */
+  split_by_connectivity?: boolean;
+  /**
+   * `SegmentModel.V2` only. A file_token or URL of a reference image, such
+   * as a segmentation mask; when set, the two options above are ignored.
+   */
+  ref_image?: string;
+  [key: string]: any;
+}
+
+export interface CompleteMeshParams {
+  input: string;
+  model?: string;
+  part_names?: string[];
+  completion_mode?: (typeof CompletionMode)[keyof typeof CompletionMode];
+  [key: string]: any;
+}
+
+export interface DecimateMeshParams {
+  input: string;
+  /** See `DecimateModel`. */
+  model?: string;
+  face_limit?: number;
+  quad?: boolean;
+  bake?: boolean;
+  part_names?: string[];
+  /** Only `DecimateModel.V3_0` accepts this; other models reject the request with code 1004. */
+  smart_uv?: boolean;
   [key: string]: any;
 }
 
@@ -526,8 +715,13 @@ export interface MeshUVParams {
 
 export interface RigModelParams {
   input: string;
+  /**
+   * See `RigModel`. Defaults to `RigModel.V3_0` when unset: the API
+   * currently rejects rig requests that omit it.
+   */
+  model?: string;
   rig_type?: string;
-  spec?: 'mixamo' | 'tripo';
+  spec?: RigSpecValue;
   out_format?: 'glb' | 'fbx';
   [key: string]: any;
 }
@@ -555,7 +749,8 @@ export class TripoClient {
   ): Promise<{ file_token: string; [key: string]: any }>;
 
   getTask(taskId: string): Promise<Task>;
-  listTasks(taskIds: string[]): Promise<{ tasks: Task[] }>;
+  /** Batch-query up to `MAX_LIST_TASKS` tasks. */
+  listTasks(taskIds: string[]): Promise<TaskList>;
   waitForTask(taskId: string, options?: WaitForTaskOptions): Promise<Task>;
 
   textToModel(params: TextToModelParams): Promise<string>;
@@ -570,17 +765,9 @@ export class TripoClient {
   textureModel(params: TextureModelParams): Promise<string>;
   convertModel(params: ConvertModelParams): Promise<string>;
 
-  segmentMesh(params: { input: string; model?: string; [key: string]: any }): Promise<string>;
-  completeMesh(params: { input: string; model?: string; part_names?: string[]; [key: string]: any }): Promise<string>;
-  decimateMesh(params: {
-    input: string;
-    model?: string;
-    face_limit?: number;
-    quad?: boolean;
-    bake?: boolean;
-    part_names?: string[];
-    [key: string]: any;
-  }): Promise<string>;
+  segmentMesh(params: SegmentMeshParams): Promise<string>;
+  completeMesh(params: CompleteMeshParams): Promise<string>;
+  decimateMesh(params: DecimateMeshParams): Promise<string>;
   meshUV(params: MeshUVParams): Promise<string>;
 
   rigCheck(params: { input: string; [key: string]: any }): Promise<string>;
