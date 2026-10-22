@@ -106,6 +106,7 @@ new TripoClient({
 | `segmentMesh(params)` | `POST /mesh/segment` | 语义分割 |
 | `completeMesh(params)` | `POST /mesh/complete` | 网格补全 / 修复 |
 | `decimateMesh(params)` | `POST /mesh/decimate` | 减面 / 重拓扑 |
+| `meshUV(params)` | `POST /mesh/uv` | 重新展 UV，并映射原有贴图 / 骨骼 / 动画；额外返回 UV 布局预览图 |
 
 ### 动画
 

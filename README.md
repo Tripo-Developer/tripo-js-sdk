@@ -114,6 +114,7 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | `segmentMesh(params)` | `POST /mesh/segment` | Semantic segmentation |
 | `completeMesh(params)` | `POST /mesh/complete` | Mesh completion / repair |
 | `decimateMesh(params)` | `POST /mesh/decimate` | Retopology / face-count reduction |
+| `meshUV(params)` | `POST /mesh/uv` | Re-unwrap UVs, remapping textures / rig / animations; also returns a UV layout preview |
 
 ### Animation
 

@@ -396,6 +396,38 @@ test('run() creates a task and waits for completion', async () => {
   assert.equal(task.task_id, 't1');
 });
 
+test('meshUV POSTs the payload and the task exposes uv_render_url', async () => {
+  const { fn } = makeFetch({
+    'POST /v3/mesh/uv': ({ body }) => {
+      assert.deepEqual(body, {
+        input: 'file_abc',
+        bake: false,
+        export_orientation: ExportOrientation.PLUS_Y,
+        compress: 'geometry',
+      });
+      return { code: 0, data: { task_id: 'task_uv' } };
+    },
+    'GET /v3/tasks/task_uv': () =>
+      okTask('task_uv', {
+        type: 'mesh_uv',
+        output: {
+          model_url: 'https://cdn.example/model.glb',
+          uv_render_url: 'https://cdn.example/uv_render.webp',
+        },
+      }),
+  });
+  const client = new TripoClient({ apiKey: 'k', fetch: fn });
+  const id = await client.meshUV({
+    input: 'file_abc',
+    bake: false,
+    export_orientation: ExportOrientation.PLUS_Y,
+    compress: 'geometry',
+  });
+  const task = await client.getTask(id);
+  assert.equal(task.output.uv_render_url, 'https://cdn.example/uv_render.webp');
+  await assert.rejects(client.meshUV({}), TypeError);
+});
+
 test('getBalance parses the standard envelope', async () => {
   const { fn } = makeFetch({
     'GET /v3/account/balance': () => ({ code: 0, data: { balance: 12.5, frozen: 0 } }),

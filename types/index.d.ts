@@ -235,6 +235,8 @@ export interface TaskOutput {
    * synthesised internally.
    */
   generated_image_url?: string;
+  /** UV layout preview image produced by `meshUV`. */
+  uv_render_url?: string;
   riggable?: boolean;
   rig_type?: string;
   [key: string]: any;
@@ -505,6 +507,23 @@ export interface TextureModelParams {
   [key: string]: any;
 }
 
+export interface MeshUVParams {
+  /**
+   * A generation `task_id`, a `file_token`, or a public model URL. The model
+   * must not exceed 80,000 equivalent triangles (a quad counts as two);
+   * larger models are accepted but the task then fails and refunds credits.
+   */
+  input: string;
+  /** Only `'default'` is supported. */
+  model?: string;
+  /** Defaults to `true`. `false` skips texture baking and returns UV'd geometry only. */
+  bake?: boolean;
+  export_orientation?: ExportOrientationValue;
+  /** `'geometry'` applies meshopt compression. */
+  compress?: string;
+  [key: string]: any;
+}
+
 export interface RigModelParams {
   input: string;
   rig_type?: string;
@@ -562,6 +581,7 @@ export class TripoClient {
     part_names?: string[];
     [key: string]: any;
   }): Promise<string>;
+  meshUV(params: MeshUVParams): Promise<string>;
 
   rigCheck(params: { input: string; [key: string]: any }): Promise<string>;
   rigModel(params: RigModelParams): Promise<string>;

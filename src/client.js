@@ -483,6 +483,31 @@ export class TripoClient {
     return task_id;
   }
 
+  /**
+   * POST /v3/mesh/uv — re-unwrap UVs, remapping the existing textures,
+   * skeleton and animations onto the new layout. The finished task also
+   * carries a UV layout preview in `output.uv_render_url`.
+   *
+   * The input model must not exceed 80,000 equivalent triangles (a quad
+   * counts as two). Larger models are accepted at creation time but the
+   * task then fails and refunds its credits, so reduce the face count first,
+   * e.g. with `decimateMesh`.
+   *
+   * @param {{
+   *   input: string,
+   *   model?: string,
+   *   bake?: boolean,
+   *   export_orientation?: '+x' | '-x' | '+y' | '-y',
+   *   compress?: string,
+   *   [k: string]: any,
+   * }} params
+   */
+  async meshUV(params) {
+    if (!params?.input) throw new TypeError('meshUV: `input` is required.');
+    const { task_id } = await this.#createTask('/mesh/uv', params);
+    return task_id;
+  }
+
   // ─────────────────────────── Animation ────────────────────────────────────
 
   /**
