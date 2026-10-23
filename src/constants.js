@@ -129,6 +129,26 @@ export const SegmentationGranularity = Object.freeze({
 });
 
 /**
+ * `seg_type` of `POST /v3/mesh/smartsegment`. `IMAGE` generates a model from
+ * a PNG, JPEG or WebP image and segments it; `MODEL` segments an existing
+ * GLB model and requires a `transform`.
+ */
+export const SegType = Object.freeze({
+  IMAGE: 'image',
+  MODEL: 'model',
+});
+
+/**
+ * `granularity` of `POST /v3/mesh/smartsegment`. The server defaults to
+ * `MEDIUM`.
+ */
+export const SmartSegmentGranularity = Object.freeze({
+  COARSE: 'coarse',
+  MEDIUM: 'medium',
+  FINE: 'fine',
+});
+
+/**
  * `completion_mode` of `POST /v3/mesh/complete`. `AI_COMPLETION` (the
  * default) fills missing regions with generated geometry; `QUICK_CAP`
  * closes open boundaries without AI generation.

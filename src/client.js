@@ -12,11 +12,20 @@
 
 import { HttpClient } from './http.js';
 import { DEFAULT_BASE_URL, ModelVersion, RigModel, TaskStatus, TERMINAL_STATUSES } from './constants.js';
-import { TripoTaskError, TripoTimeoutError } from './errors.js';
+import { TripoRequestError, TripoTaskError, TripoTimeoutError } from './errors.js';
 import { compact, sleep, toFileDescriptor, toViewList } from './utils.js';
 
 /** The most task IDs `POST /v3/tasks/list` accepts per call. */
 export const MAX_LIST_TASKS = 100;
+
+/** The most records `GET /v3/account/usage` returns per call. */
+export const MAX_USAGE_LIMIT = 200;
+
+/**
+ * The column-major 4×4 identity matrix: the `smartSegment` `transform` for
+ * a model that needs no adjustment.
+ */
+export const IDENTITY_TRANSFORM = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
 export class TripoClient {
   /**
@@ -58,6 +67,27 @@ export class TripoClient {
     return this.http.request('/account/balance');
   }
 
+  /**
+   * GET /v3/account/usage — credits consumed per task, newest first. Without
+   * options the server returns the 50 most recent records.
+   *
+   * @param {{ limit?: number, offset?: number }} [options]
+   *   `limit` is 1 to `MAX_USAGE_LIMIT`; `offset` skips that many of the
+   *   most recent records.
+   * @returns {Promise<import('./types.js').UsageRecord[]>}
+   */
+  async getUsage(options = {}) {
+    const { limit, offset } = options;
+    if (limit != null && !(Number.isInteger(limit) && limit >= 1 && limit <= MAX_USAGE_LIMIT)) {
+      throw new RangeError(`getUsage: \`limit\` must be an integer from 1 to ${MAX_USAGE_LIMIT}, got ${limit}.`);
+    }
+    if (offset != null && !(Number.isInteger(offset) && offset >= 0)) {
+      throw new RangeError(`getUsage: \`offset\` must be a non-negative integer, got ${offset}.`);
+    }
+    const data = await this.http.request('/account/usage', { query: { limit, offset } });
+    return data ?? [];
+  }
+
   // ─────────────────────────────── Files ────────────────────────────────────
 
   /**
@@ -77,6 +107,69 @@ export class TripoClient {
     const blob = await coerceToBlob(file, options.contentType);
     form.append('file', blob, options.filename ?? 'upload.bin');
     return this.http.request('/files', { method: 'POST', body: form });
+  }
+
+  /**
+   * POST /v3/files/presign — reserve a `file_token` and a URL to PUT the
+   * file to. Most callers want `uploadLargeFile`, which also performs the
+   * PUT.
+   *
+   * @param {string} format  File extension such as `'glb'` or `'png'`; a
+   *   leading dot is ignored.
+   * @returns {Promise<{ presigned_url: string, file_token: string, expires_in: number }>}
+   */
+  presignUpload(format) {
+    const ext = normalizeFormat(format);
+    if (!ext) throw new TypeError('presignUpload: `format` (file extension) is required.');
+    return this.http.request('/files/presign', { method: 'POST', json: { format: ext } });
+  }
+
+  /**
+   * Upload a file straight to storage and return its `file_token`. This is
+   * the recommended path for files over 60 MB: the file never passes
+   * through the API server.
+   *
+   * Storage needs the exact size up front, so streams are not accepted. For
+   * a file on disk in Node, pass `await fs.openAsBlob(path)` (Node 20+),
+   * which streams from disk instead of loading the file into memory.
+   *
+   * The upload is bounded by `signal` only, not the client `timeoutMs`, and
+   * is not retried.
+   *
+   * @param {Blob | ArrayBuffer | ArrayBufferView} file
+   * @param {{ format?: string, signal?: AbortSignal }} [options]
+   *   `format` is the file extension; it defaults to the extension of
+   *   `file.name` for a `File`.
+   * @returns {Promise<{ file_token: string }>}
+   */
+  async uploadLargeFile(file, options = {}) {
+    const isBlob = typeof Blob !== 'undefined' && file instanceof Blob;
+    if (!isBlob && !(file instanceof ArrayBuffer) && !ArrayBuffer.isView(file)) {
+      throw new TypeError(
+        'uploadLargeFile: `file` must be a Blob, ArrayBuffer or typed array. For a file on disk, pass `await fs.openAsBlob(path)`.'
+      );
+    }
+    const name = /** @type {any} */ (file).name;
+    const format = options.format ?? (typeof name === 'string' && name.includes('.') ? name.split('.').pop() : undefined);
+    if (!normalizeFormat(format)) {
+      throw new TypeError('uploadLargeFile: `format` (file extension) is required when the file has no name.');
+    }
+    const { presigned_url, file_token } = await this.presignUpload(/** @type {string} */ (format));
+    const res = await this.http.external(presigned_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+      signal: options.signal,
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new TripoRequestError(`Upload to storage failed: HTTP ${res.status} ${res.statusText}`, {
+        status: res.status,
+        statusText: res.statusText,
+        body,
+      });
+    }
+    return { file_token };
   }
 
   // ────────────────────────── Task management ───────────────────────────────
@@ -302,6 +395,21 @@ export class TripoClient {
     }
 
     const { task_id } = await this.#createTask('/generation/multiview-to-model', payload);
+    return task_id;
+  }
+
+  /**
+   * POST /v3/generation/image-to-splat — reconstruct a 3D Gaussian splat
+   * from one image. The finished task's `output.model_url` points to a
+   * `.splat` file.
+   *
+   * @param {{ input: string, model_seed?: number, [k: string]: any }} params
+   *   `input` is a file_token or URL of a PNG, JPEG or WebP image.
+   * @returns {Promise<string>} task_id
+   */
+  async imageToSplat(params) {
+    if (!params?.input) throw new TypeError('imageToSplat: `input` (file_token or URL) is required.');
+    const { task_id } = await this.#createTask('/generation/image-to-splat', params);
     return task_id;
   }
 
@@ -546,6 +654,48 @@ export class TripoClient {
   }
 
   /**
+   * POST /v3/mesh/smartsegment — segmentation pipeline. Unlike
+   * `segmentMesh`, which splits an existing Tripo model, `SegType.IMAGE`
+   * first generates the model from an image. The finished task reports the
+   * segmented model in `output.seg_model_url`.
+   *
+   * @param {{
+   *   seg_type: 'image' | 'model',
+   *   input: string,
+   *   granularity?: 'coarse' | 'medium' | 'fine',
+   *   hint?: string,
+   *   transform?: number[],
+   *   [k: string]: any,
+   * }} params
+   *   `input` is a file_token or URL: a PNG, JPEG or WebP image for
+   *   `SegType.IMAGE`, or a GLB model for `SegType.MODEL`. `hint` names the
+   *   parts to look for. `transform` is the column-major 4×4 matrix (16
+   *   numbers) to apply to the model; it is required for `SegType.MODEL`,
+   *   see `IDENTITY_TRANSFORM`.
+   * @returns {Promise<string>} task_id
+   */
+  async smartSegment(params) {
+    const { seg_type, input, transform } = params ?? {};
+    if (seg_type !== 'image' && seg_type !== 'model') {
+      throw new TypeError(
+        `smartSegment: \`seg_type\` must be SegType.IMAGE or SegType.MODEL, got ${JSON.stringify(seg_type)}.`
+      );
+    }
+    if (!input) throw new TypeError('smartSegment: `input` is required.');
+    if (seg_type === 'model' && transform == null) {
+      throw new TypeError('smartSegment: `transform` is required for SegType.MODEL; use IDENTITY_TRANSFORM if unsure.');
+    }
+    if (transform != null && !(Array.isArray(transform) && transform.length === 16)) {
+      throw new TypeError('smartSegment: `transform` must be an array of 16 numbers.');
+    }
+    const { task_id } = await this.#createTask('/mesh/smartsegment', {
+      ...params,
+      transform: transform != null ? [...transform] : undefined,
+    });
+    return task_id;
+  }
+
+  /**
    * POST /v3/mesh/complete — mesh completion / repair.
    * @param {{
    *   input: string,
@@ -605,6 +755,22 @@ export class TripoClient {
   async meshUV(params) {
     if (!params?.input) throw new TypeError('meshUV: `input` is required.');
     const { task_id } = await this.#createTask('/mesh/uv', params);
+    return task_id;
+  }
+
+  /**
+   * POST /v3/models/import — bring an external model into Tripo. The
+   * finished task can be passed as the `input` of the post-processing
+   * endpoints, such as `textureModel` or `convertModel`.
+   *
+   * @param {{ input: string, [k: string]: any }} params
+   *   `input` is a file_token or URL of a GLB, GLTF, FBX, OBJ or STL file of
+   *   at most 150 MB. Use `uploadLargeFile` for files over 60 MB.
+   * @returns {Promise<string>} task_id
+   */
+  async importModel(params) {
+    if (!params?.input) throw new TypeError('importModel: `input` (file_token or URL) is required.');
+    const { task_id } = await this.#createTask('/models/import', params);
     return task_id;
   }
 
@@ -701,7 +867,7 @@ export class TripoClient {
   async downloadModel(task) {
     const url = extractModelUrl(task);
     if (!url) return null;
-    const res = await this.http.request(url, { raw: true, retries: 1 });
+    const res = await this.http.external(url, { timeoutMs: this.http.timeoutMs, retries: 1 });
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       throw new Error(`Download failed: HTTP ${res.status} ${res.statusText}${body ? ` — ${body}` : ''}`);
@@ -744,8 +910,14 @@ function extractModelUrl(task) {
     out.pbr_model ??
     out.base_model ??
     (Array.isArray(out.model_urls) ? out.model_urls[0] : undefined) ??
+    out.seg_model_url ??
     null
   );
+}
+
+function normalizeFormat(format) {
+  if (typeof format !== 'string') return '';
+  return format.trim().replace(/^\./, '').toLowerCase();
 }
 
 function readEnv(name) {

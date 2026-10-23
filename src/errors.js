@@ -5,7 +5,8 @@
  *   ├── TripoRequestError     — transport/network/HTTP-status failures
  *   ├── TripoAPIError         — well-formed error responses (non-zero `code`)
  *   ├── TripoTaskError        — task ended in `failed` / `cancelled` / `banned`
- *   └── TripoTimeoutError     — waitForTask exceeded its timeout budget
+ *   ├── TripoTimeoutError     — waitForTask exceeded its timeout budget
+ *   └── TripoWebhookSignatureError — a webhook delivery failed verification
  */
 
 export class TripoError extends Error {
@@ -86,5 +87,13 @@ export class TripoTimeoutError extends TripoError {
     this.name = 'TripoTimeoutError';
     this.taskId = taskId;
     this.timeoutMs = timeoutMs;
+  }
+}
+
+/** A webhook delivery failed signature verification; respond with an HTTP 4xx. */
+export class TripoWebhookSignatureError extends TripoError {
+  constructor(message) {
+    super(`Webhook signature verification failed: ${message}`);
+    this.name = 'TripoWebhookSignatureError';
   }
 }

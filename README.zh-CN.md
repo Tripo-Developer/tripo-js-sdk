@@ -96,6 +96,7 @@ new TripoClient({
 | `imageToImage(params)` | `POST /generation/image-to-image` | 图片风格转换 / 编辑 |
 | `imageToMultiview(params)` | `POST /generation/image-to-multiview` | 单图 → 4 视角图集 |
 | `editMultiview(params)` | `POST /generation/edit-multiview` | 编辑已生成的多视角图集 |
+| `imageToSplat(params)` | `POST /generation/image-to-splat` | 单图 → 3D 高斯泼溅（`.splat`） |
 
 ### 模型后处理
 
@@ -103,7 +104,9 @@ new TripoClient({
 | --- | --- | --- |
 | `textureModel(params)` | `POST /models/texture` | 为已有模型重新贴图，用 `texture_prompt` 描述要求 |
 | `convertModel(params)` | `POST /models/convert` | 转换为 GLTF / FBX / OBJ / STL / USDZ / 3MF |
+| `importModel(params)` | `POST /models/import` | 导入外部 GLB / GLTF / FBX / OBJ / STL，供后处理接口使用（免费） |
 | `segmentMesh(params)` | `POST /mesh/segment` | 语义分割 |
+| `smartSegment(params)` | `POST /mesh/smartsegment` | 从图片（`SegType.IMAGE`）或 GLB（`SegType.MODEL`，须传 `transform`）一键分割；结果在 `output.seg_model_url` |
 | `completeMesh(params)` | `POST /mesh/complete` | 网格补全 / 修复 |
 | `decimateMesh(params)` | `POST /mesh/decimate` | 减面 / 重拓扑 |
 | `meshUV(params)` | `POST /mesh/uv` | 重新展 UV，并映射原有贴图 / 骨骼 / 动画；额外返回 UV 布局预览图 |
@@ -125,8 +128,13 @@ new TripoClient({
 | `waitForTask(taskId, opts?)` | — | 轮询直到任务进入终态 |
 | `run(fn, params, waitOpts?)` | — | `waitForTask(fn(params))` 组合调用 |
 | `uploadFile(blob, opts?)` | `POST /files` | 上传文件，返回 `file_token` |
+| `uploadLargeFile(blob, opts?)` | `POST /files/presign` + PUT | 直接上传到存储；超过 60 MB 时推荐使用 |
+| `presignUpload(format)` | `POST /files/presign` | 预留 `file_token` 和用于 PUT 的存储地址 |
 | `getBalance()` | `GET /account/balance` | 查询账户余额 |
+| `getUsage(opts?)` | `GET /account/usage` | 按任务列出积分消耗，最新的在前（`limit` 最大 200，可用 `offset` 翻页） |
 | `downloadModel(task)` | — | 把任务的主模型 URL 抓取为 `ArrayBuffer` |
+
+`verifyWebhook` 在仅限 Node 的 `@vastai/tripo-sdk/webhooks` 入口里，见 [Webhook](#webhook)。
 
 ---
 
@@ -179,6 +187,22 @@ const modelId = await client.imageToModel({
   model: ModelVersion.P2,
 });
 ```
+
+### 大文件与外部模型
+
+`uploadFile` 会让文件经过 API 服务器中转。超过 60 MB 的文件请用 `uploadLargeFile`，它把文件直接传到存储。存储需要预先知道确切大小，所以它接收 `Blob` 或 buffer，不接收流；在 Node 20+ 中，`fs.openAsBlob` 可以从磁盘读取文件而不必整个载入内存。之后用 `importModel` 把外部模型变成一个任务，后处理接口就能直接使用它：
+
+```js
+import { openAsBlob } from 'node:fs';
+
+const { file_token } = await client.uploadLargeFile(await openAsBlob('./character.fbx'), { format: 'fbx' });
+
+const importId = await client.importModel({ input: file_token });
+await client.waitForTask(importId);
+const rigId = await client.rigModel({ input: importId });
+```
+
+传入 `File` 时，`format` 默认取 `file.name` 的扩展名。
 
 ---
 
@@ -304,6 +328,30 @@ try {
 ```
 
 此时应先去任务列表核对,不要盲目重发——盲目重试正是重复扣费的根源。
+
+## Webhook
+
+除了轮询，也可以在控制台配置一个地址，让 Tripo 主动推送 `task.completed`、`task.failed` 和 `balance.low` 事件。处理前先用该地址的签名密钥（`whsec_…`）校验每次推送，并且必须传入原样收到的请求体。校验依赖 `node:crypto`，所以放在单独的、仅限 Node 的入口里：
+
+```js
+import express from 'express';
+import { verifyWebhook, WebhookHeader, WebhookEventType, TripoWebhookSignatureError } from '@vastai/tripo-sdk/webhooks';
+
+const app = express();
+app.post('/tripo', express.raw({ type: 'application/json' }), (req, res) => {
+  let event;
+  try {
+    event = verifyWebhook(req.body, req.get(WebhookHeader.SIGNATURE), process.env.TRIPO_WEBHOOK_SECRET);
+  } catch (err) {
+    if (err instanceof TripoWebhookSignatureError) return res.sendStatus(400);
+    throw err;
+  }
+  if (event.type === WebhookEventType.TASK_COMPLETED) console.log(event.data.output?.model_url);
+  res.sendStatus(200);
+});
+```
+
+`verifyWebhook` 还会拒绝时间戳与当前时间相差超过 5 分钟的推送，以防重放。推送失败会重试，所以请用 `Tripo-Webhook-Delivery` 请求头（`WebhookHeader.DELIVERY`）去重。
 
 ## 常量枚举
 

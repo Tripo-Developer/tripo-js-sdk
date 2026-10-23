@@ -235,6 +235,46 @@ export class HttpClient {
     throw lastError ?? new TripoRequestError('Request failed with no response.');
   }
 
+  /**
+   * Fetch a URL outside the API, such as a model download or a presigned
+   * upload, and return the raw Response. The API key is never attached:
+   * those hosts authenticate the signed URL itself, and storage rejects
+   * requests that carry a second credential.
+   *
+   * @param {string} url
+   * @param {{ method?: string, headers?: Record<string, string>, body?: any,
+   *   signal?: AbortSignal, timeoutMs?: number, retries?: number }} [options]
+   * @returns {Promise<Response>}
+   */
+  async external(url, options = {}) {
+    const { method = 'GET', headers, body, signal, timeoutMs, retries = 0 } = options;
+    for (let attempt = 1; ; attempt++) {
+      const controller = new AbortController();
+      const timer = timeoutMs ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+      const forward = () => controller.abort(signal?.reason);
+      signal?.addEventListener('abort', forward);
+      try {
+        const response = await this.fetchImpl(url, { method, headers, body, signal: controller.signal });
+        if (response.status >= 500 && attempt <= retries) {
+          await sleep(backoffMs(attempt, response.headers.get('Retry-After')));
+          continue;
+        }
+        return response;
+      } catch (err) {
+        if (signal?.aborted) throw new TripoRequestError('Request cancelled by caller', { cause: err });
+        if (attempt <= retries) {
+          await sleep(backoffMs(attempt));
+          continue;
+        }
+        const message = err?.name === 'AbortError' ? `Request timed out after ${timeoutMs}ms` : `Network error: ${err?.message ?? err}`;
+        throw new TripoRequestError(message, { cause: err });
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', forward);
+      }
+    }
+  }
+
   #buildUrl(path, query) {
     const url = new URL(path.startsWith('http') ? path : this.baseUrl + ensureLeadingSlash(path));
     if (query) {

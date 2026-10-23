@@ -16,6 +16,10 @@
     },
     "./constants": {
       "import": "./src/constants.js"
+    },
+    "./webhooks": {
+      "types": "./types/webhooks.d.ts",
+      "import": "./src/webhooks.js"
     }
   },
   "files": [

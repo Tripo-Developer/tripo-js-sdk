@@ -118,6 +118,21 @@ export const SegmentationGranularity: {
   readonly DETAILED: 'detailed';
 };
 
+/** `seg_type` values for `smartSegment`. */
+export const SegType: {
+  /** Generates a model from a PNG, JPEG or WebP image and segments it. */
+  readonly IMAGE: 'image';
+  /** Segments an existing GLB model; requires `transform`. */
+  readonly MODEL: 'model';
+};
+
+/** `granularity` values for `smartSegment`; the server defaults to `MEDIUM`. */
+export const SmartSegmentGranularity: {
+  readonly COARSE: 'coarse';
+  readonly MEDIUM: 'medium';
+  readonly FINE: 'fine';
+};
+
 export const CompletionMode: {
   /** Fills missing regions with generated geometry (default). */
   readonly AI_COMPLETION: 'ai_completion';
@@ -135,6 +150,12 @@ export const FbxPreset: {
 
 /** The most task IDs `listTasks` accepts per call. */
 export const MAX_LIST_TASKS: 100;
+
+/** The most records `getUsage` returns per call. */
+export const MAX_USAGE_LIMIT: 200;
+
+/** The column-major 4×4 identity matrix, a `smartSegment` `transform` that changes nothing. */
+export const IDENTITY_TRANSFORM: readonly number[];
 
 export const ModelVersion: {
   readonly H3_1: 'v3.1-20260211';
@@ -319,6 +340,15 @@ export interface TaskOutput {
   generated_image_url?: string;
   /** UV layout preview image produced by `meshUV`. */
   uv_render_url?: string;
+  /** Segmented model produced by `smartSegment`. */
+  seg_model_url?: string;
+  /** Segmentation mask produced by `smartSegment`. */
+  mask_url?: string;
+  /** Comma-separated part list detected by `smartSegment`. */
+  prompt?: string;
+  /** IDs of the segmentation and generation tasks `smartSegment` ran internally. */
+  seg_task_id?: string;
+  model_task_id?: string;
   riggable?: boolean;
   rig_type?: string;
   [key: string]: any;
@@ -350,6 +380,28 @@ export interface Task {
 export interface Balance {
   balance: number;
   frozen?: number;
+  [key: string]: any;
+}
+
+/** One entry of `getUsage`. */
+export interface UsageRecord {
+  task_id: string;
+  /** Task type, e.g. `'image_to_model'` or `'animate_rig'`. */
+  type: string;
+  status: TaskStatusValue;
+  /** Credits consumed, a decimal with up to two places. */
+  credits_consumed: number;
+  /** ISO 8601 creation time. */
+  created_at: string;
+  [key: string]: any;
+}
+
+export interface PresignedUpload {
+  /** Storage URL to PUT the file to, without the API key. */
+  presigned_url: string;
+  file_token: string;
+  /** Seconds until `presigned_url` expires. */
+  expires_in: number;
   [key: string]: any;
 }
 
@@ -389,6 +441,9 @@ export class TripoTimeoutError extends TripoError {
   taskId: string;
   timeoutMs: number;
 }
+
+/** A webhook delivery failed signature verification; respond with an HTTP 4xx. */
+export class TripoWebhookSignatureError extends TripoError {}
 
 // ─── Client options ─────────────────────────────────────────────────────────
 
@@ -675,6 +730,40 @@ export interface SegmentMeshParams {
   [key: string]: any;
 }
 
+export interface SmartSegmentParams {
+  seg_type: (typeof SegType)[keyof typeof SegType];
+  /**
+   * A file_token or URL: a PNG, JPEG or WebP image for `SegType.IMAGE`, or
+   * a GLB model for `SegType.MODEL`.
+   */
+  input: string;
+  granularity?: (typeof SmartSegmentGranularity)[keyof typeof SmartSegmentGranularity];
+  /** Names the parts to look for, e.g. `'character with sword and armor'`. */
+  hint?: string;
+  /**
+   * Column-major 4×4 matrix (16 numbers) applied to the input model.
+   * Required for `SegType.MODEL`; see `IDENTITY_TRANSFORM`.
+   */
+  transform?: readonly number[];
+  [key: string]: any;
+}
+
+export interface ImageToSplatParams {
+  /** A file_token or URL of a PNG, JPEG or WebP image. */
+  input: string;
+  model_seed?: number;
+  [key: string]: any;
+}
+
+export interface ImportModelParams {
+  /**
+   * A file_token or URL of a GLB, GLTF, FBX, OBJ or STL file of at most
+   * 150 MB. Use `uploadLargeFile` for files over 60 MB.
+   */
+  input: string;
+  [key: string]: any;
+}
+
 export interface CompleteMeshParams {
   input: string;
   model?: string;
@@ -743,10 +832,23 @@ export class TripoClient {
   constructor(options?: TripoClientOptions);
 
   getBalance(): Promise<Balance>;
+  /** Credits consumed per task, newest first; 50 records unless `limit` is set. */
+  getUsage(options?: { limit?: number; offset?: number }): Promise<UsageRecord[]>;
   uploadFile(
     file: Blob | ArrayBuffer | Uint8Array | AsyncIterable<Uint8Array>,
     options?: { filename?: string; contentType?: string }
   ): Promise<{ file_token: string; [key: string]: any }>;
+  /** Reserve a `file_token` and a storage URL; `format` is the file extension. */
+  presignUpload(format: string): Promise<PresignedUpload>;
+  /**
+   * Upload straight to storage, recommended over 60 MB. For a file on disk
+   * pass `await fs.openAsBlob(path)`; streams are not accepted. `format`
+   * defaults to the extension of `file.name`.
+   */
+  uploadLargeFile(
+    file: Blob | ArrayBuffer | ArrayBufferView,
+    options?: { format?: string; signal?: AbortSignal }
+  ): Promise<{ file_token: string }>;
 
   getTask(taskId: string): Promise<Task>;
   /** Batch-query up to `MAX_LIST_TASKS` tasks. */
@@ -756,6 +858,8 @@ export class TripoClient {
   textToModel(params: TextToModelParams): Promise<string>;
   imageToModel(params: ImageToModelParams): Promise<string>;
   multiviewToModel(params: MultiviewToModelParams): Promise<string>;
+  /** The finished task's `output.model_url` is a `.splat` file. */
+  imageToSplat(params: ImageToSplatParams): Promise<string>;
 
   textToImage(params: TextToImageParams): Promise<string>;
   imageToImage(params: ImageToImageParams): Promise<string>;
@@ -764,8 +868,12 @@ export class TripoClient {
 
   textureModel(params: TextureModelParams): Promise<string>;
   convertModel(params: ConvertModelParams): Promise<string>;
+  /** The finished task can be the `input` of the post-processing endpoints. */
+  importModel(params: ImportModelParams): Promise<string>;
 
   segmentMesh(params: SegmentMeshParams): Promise<string>;
+  /** The finished task reports the segmented model in `output.seg_model_url`. */
+  smartSegment(params: SmartSegmentParams): Promise<string>;
   completeMesh(params: CompleteMeshParams): Promise<string>;
   decimateMesh(params: DecimateMeshParams): Promise<string>;
   meshUV(params: MeshUVParams): Promise<string>;

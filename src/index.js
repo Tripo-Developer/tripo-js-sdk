@@ -11,7 +11,7 @@
  *   console.log(task.output.model_url);
  */
 
-export { TripoClient, MAX_LIST_TASKS } from './client.js';
+export { TripoClient, MAX_LIST_TASKS, MAX_USAGE_LIMIT, IDENTITY_TRANSFORM } from './client.js';
 
 export {
   DEFAULT_BASE_URL,
@@ -25,6 +25,8 @@ export {
   DecimateModel,
   SegmentModel,
   SegmentationGranularity,
+  SegType,
+  SmartSegmentGranularity,
   CompletionMode,
   FbxPreset,
   ModelVersion,
@@ -50,6 +52,7 @@ export {
   TripoAPIError,
   TripoTaskError,
   TripoTimeoutError,
+  TripoWebhookSignatureError,
 } from './errors.js';
 
 export { toFileDescriptor, modelExtension, modelFilename } from './utils.js';

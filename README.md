@@ -104,6 +104,7 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | `imageToImage(params)` | `POST /generation/image-to-image` | Image style / edit |
 | `imageToMultiview(params)` | `POST /generation/image-to-multiview` | Image → 4-view sheet |
 | `editMultiview(params)` | `POST /generation/edit-multiview` | Refine multiview output |
+| `imageToSplat(params)` | `POST /generation/image-to-splat` | Single image → 3D Gaussian splat (`.splat`) |
 
 ### Model post-processing
 
@@ -111,7 +112,9 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | --- | --- | --- |
 | `textureModel(params)` | `POST /models/texture` | Re-texture an existing model, guided by `texture_prompt` |
 | `convertModel(params)` | `POST /models/convert` | Convert to GLTF / FBX / OBJ / STL / USDZ / 3MF |
+| `importModel(params)` | `POST /models/import` | Bring an external GLB / GLTF / FBX / OBJ / STL into Tripo for post-processing (free) |
 | `segmentMesh(params)` | `POST /mesh/segment` | Semantic segmentation |
+| `smartSegment(params)` | `POST /mesh/smartsegment` | Segmentation pipeline from an image (`SegType.IMAGE`) or a GLB (`SegType.MODEL`, needs `transform`); result in `output.seg_model_url` |
 | `completeMesh(params)` | `POST /mesh/complete` | Mesh completion / repair |
 | `decimateMesh(params)` | `POST /mesh/decimate` | Retopology / face-count reduction |
 | `meshUV(params)` | `POST /mesh/uv` | Re-unwrap UVs, remapping textures / rig / animations; also returns a UV layout preview |
@@ -133,8 +136,13 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | `waitForTask(taskId, opts?)` | — | Poll until terminal state |
 | `run(fn, params, waitOpts?)` | — | `waitForTask(fn(params))` combo |
 | `uploadFile(blob, opts?)` | `POST /files` | Upload a raw file and get a `file_token` |
+| `uploadLargeFile(blob, opts?)` | `POST /files/presign` + PUT | Upload straight to storage; recommended over 60 MB |
+| `presignUpload(format)` | `POST /files/presign` | Reserve a `file_token` and a storage URL to PUT to |
 | `getBalance()` | `GET /account/balance` | Account credit balance |
+| `getUsage(opts?)` | `GET /account/usage` | Credits consumed per task, newest first (`limit` up to 200, `offset`) |
 | `downloadModel(task)` | — | Download the primary model URL to an `ArrayBuffer` |
+
+`verifyWebhook` lives in the Node-only `@vastai/tripo-sdk/webhooks` entry point; see [Webhooks](#webhooks).
 
 ---
 
@@ -187,6 +195,27 @@ const modelId = await client.imageToModel({
   model: ModelVersion.P2,
 });
 ```
+
+### Large files and external models
+
+`uploadFile` sends the file through the API server. For files over 60 MB, use
+`uploadLargeFile`, which uploads it straight to storage. Storage needs the
+exact size up front, so it takes a `Blob` or buffer rather than a stream; in
+Node 20+, `fs.openAsBlob` reads the file from disk without loading it into
+memory. Then `importModel` turns an external model into a task that the
+post-processing endpoints accept:
+
+```js
+import { openAsBlob } from 'node:fs';
+
+const { file_token } = await client.uploadLargeFile(await openAsBlob('./character.fbx'), { format: 'fbx' });
+
+const importId = await client.importModel({ input: file_token });
+await client.waitForTask(importId);
+const rigId = await client.rigModel({ input: importId });
+```
+
+`format` defaults to the extension of `file.name` when you pass a `File`.
 
 ---
 
@@ -298,6 +327,36 @@ try {
 
 Reconcile against your task list before resubmitting; retrying blindly is
 what causes double charges.
+
+## Webhooks
+
+Instead of polling, Tripo can POST `task.completed`, `task.failed` and
+`balance.low` events to an endpoint configured in the console. Verify each
+delivery against the endpoint's signing secret (`whsec_…`) before acting on
+it, and pass the raw body exactly as received. The verifier uses
+`node:crypto`, so it ships in a separate Node-only entry point:
+
+```js
+import express from 'express';
+import { verifyWebhook, WebhookHeader, WebhookEventType, TripoWebhookSignatureError } from '@vastai/tripo-sdk/webhooks';
+
+const app = express();
+app.post('/tripo', express.raw({ type: 'application/json' }), (req, res) => {
+  let event;
+  try {
+    event = verifyWebhook(req.body, req.get(WebhookHeader.SIGNATURE), process.env.TRIPO_WEBHOOK_SECRET);
+  } catch (err) {
+    if (err instanceof TripoWebhookSignatureError) return res.sendStatus(400);
+    throw err;
+  }
+  if (event.type === WebhookEventType.TASK_COMPLETED) console.log(event.data.output?.model_url);
+  res.sendStatus(200);
+});
+```
+
+`verifyWebhook` also rejects deliveries whose timestamp is more than 5 minutes
+from now, to stop replays. Failed deliveries are retried, so use the
+`Tripo-Webhook-Delivery` header (`WebhookHeader.DELIVERY`) to drop duplicates.
 
 ## Constants
 
