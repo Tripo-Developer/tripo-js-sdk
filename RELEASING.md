@@ -24,7 +24,7 @@ On [npmjs.com](https://www.npmjs.com/package/@vastai/tripo-sdk/access) →
 
 | Field | Value |
 | --- | --- |
-| Organization or user | `VAST-AI-Research` |
+| Organization or user | `Tripo-Developer` |
 | Repository | `tripo-js-sdk` |
 | Workflow filename | `publish.yml` |
 | Environment | *(blank)* |

@@ -20,7 +20,7 @@ import {
 
 const imageUrl =
   process.argv[2] ||
-  'https://raw.githubusercontent.com/VAST-AI-Research/tripo-python-sdk/master/example.png';
+  'https://raw.githubusercontent.com/Tripo-Developer/tripo-js-sdk/main/assets/character.jpg';
 
 const client = new TripoClient();
 
