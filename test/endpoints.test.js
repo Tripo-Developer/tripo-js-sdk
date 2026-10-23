@@ -22,6 +22,8 @@ import {
 } from '../src/webhooks.js';
 
 const API_KEY = 'tsk_test';
+// Node 18 has no global File.
+const File = globalThis.File ?? (await import('node:buffer')).File;
 
 /** Fake fetch keyed by `METHOD host/path`; records every call with its raw init. */
 function makeFetch(routes) {
