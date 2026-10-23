@@ -353,6 +353,20 @@ app.post('/tripo', express.raw({ type: 'application/json' }), (req, res) => {
 
 `verifyWebhook` 还会拒绝时间戳与当前时间相差超过 5 分钟的推送，以防重放。推送失败会重试，所以请用 `Tripo-Webhook-Delivery` 请求头（`WebhookHeader.DELIVERY`）去重。
 
+## OpenAI 兼容的图像接口
+
+Tripo 还按 OpenAI Images API 协议提供文生图和图生图，地址是 `<base URL>/openai`（例如 `https://openapi.tripo3d.com/v3/openai`）。本 SDK 不封装这部分，直接用官方的 `openai` 包加上你的 Tripo API Key 即可：
+
+```js
+import OpenAI from 'openai';
+
+const openai = new OpenAI({ apiKey: process.env.TRIPO_API_KEY, baseURL: 'https://openapi.tripo3d.com/v3/openai' });
+const result = await openai.images.generate({ model: 'gpt-image-2.5-flare', prompt: '一只趴在礁石上的小海獭' });
+console.log(result.data[0].url);
+```
+
+只接受 `gpt-image-2`、`gpt-image-2.5-flare` 和 `gpt-image-2.5-sunburst` 三个模型名。图片一律以加签 URL 返回，不返回 `b64_json`，也没有 `usage` 字段；计费与 `textToImage` / `imageToImage` 相同。
+
 ## 常量枚举
 
 ```js

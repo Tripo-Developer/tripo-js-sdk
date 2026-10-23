@@ -358,6 +358,25 @@ app.post('/tripo', express.raw({ type: 'application/json' }), (req, res) => {
 from now, to stop replays. Failed deliveries are retried, so use the
 `Tripo-Webhook-Delivery` header (`WebhookHeader.DELIVERY`) to drop duplicates.
 
+## OpenAI-compatible image API
+
+Tripo also serves image generation and editing over the OpenAI Images API
+protocol, at `<base URL>/openai` (for example
+`https://openapi.tripo3d.ai/v3/openai`). This SDK doesn't wrap it; use the
+official `openai` package with your Tripo API key instead:
+
+```js
+import OpenAI from 'openai';
+
+const openai = new OpenAI({ apiKey: process.env.TRIPO_API_KEY, baseURL: 'https://openapi.tripo3d.ai/v3/openai' });
+const result = await openai.images.generate({ model: 'gpt-image-2.5-flare', prompt: 'a cute baby sea otter on a rock' });
+console.log(result.data[0].url);
+```
+
+Only `gpt-image-2`, `gpt-image-2.5-flare` and `gpt-image-2.5-sunburst` are
+accepted. Images come back as signed URLs, never `b64_json`, and there is no
+`usage` field; billing is the same as `textToImage` / `imageToImage`.
+
 ## Constants
 
 ```js
