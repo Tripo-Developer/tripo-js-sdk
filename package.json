@@ -50,11 +50,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/VAST-AI-Research/tripo-js-sdk.git"
+    "url": "git+https://github.com/Tripo-Developer/tripo-js-sdk.git"
   },
-  "homepage": "https://github.com/VAST-AI-Research/tripo-js-sdk#readme",
+  "homepage": "https://github.com/Tripo-Developer/tripo-js-sdk#readme",
   "bugs": {
-    "url": "https://github.com/VAST-AI-Research/tripo-js-sdk/issues"
+    "url": "https://github.com/Tripo-Developer/tripo-js-sdk/issues"
   },
   "publishConfig": {
     "access": "public"
