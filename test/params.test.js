@@ -133,6 +133,30 @@ test('generation methods default model to H3.1 and keep an explicit one', async 
   );
 });
 
+test('ModelVersion.H3_5 is exposed and serialized across 3D generation endpoints', async () => {
+  assert.equal(ModelVersion.H3_5, 'v3.5-20261108');
+  // Deprecated constants remain exported for backwards compatibility.
+  assert.equal(ModelVersion.H2_5, 'v2.5-20250123');
+  assert.equal(TextureVersion.V2_5, 'v2.5-20250123');
+  assert.equal(SegmentModel.V1, 'v1.0-20250506');
+
+  const { client, bodies } = recordingClient();
+  await client.textToModel({ prompt: 'a cat', model: ModelVersion.H3_5 });
+  await client.imageToModel({ input: 'file_x', model: ModelVersion.H3_5 });
+  await client.multiviewToModel({
+    views: { front: 'file_f', back: 'file_b' },
+    model: ModelVersion.H3_5,
+  });
+  assert.deepEqual(
+    bodies.map((b) => [b.path, b.body.model]),
+    [
+      ['/v3/generation/text-to-model', 'v3.5-20261108'],
+      ['/v3/generation/image-to-model', 'v3.5-20261108'],
+      ['/v3/generation/multiview-to-model', 'v3.5-20261108'],
+    ]
+  );
+});
+
 test('multiviewToModel sends view-key inputs', async () => {
   const { client, bodies } = recordingClient();
   await client.multiviewToModel({

@@ -97,6 +97,12 @@ export const RigModel = Object.freeze({
 export const TextureVersion = Object.freeze({
   V3_5: 'v3.5-20260815',
   V3_0: 'v3.0-20250812',
+  /**
+   * @deprecated Model retired on API v3 (`400 / 2015`). Use `texture_version` on the 3D generation
+   * endpoints or `model` on `textureModel`: omitting the field or passing `TextureVersion.V3_0`
+   * executes on V3.5 (`delight` defaults to `false`); passing `TextureVersion.V3_5` explicitly
+   * defaults `delight` to `true`. Kept as an SDK constant for backwards compatibility.
+   */
   V2_5: 'v2.5-20250123',
 });
 
@@ -113,10 +119,13 @@ export const DecimateModel = Object.freeze({
 
 /**
  * `model` values accepted by `POST /v3/mesh/segment`. The server defaults
- * to `V1`; `segmentation_granularity`, `split_by_connectivity` and
- * `ref_image` require `V2` (beta).
+ * to `V2`; `V1` is retired (`400 / 2015`).
  */
 export const SegmentModel = Object.freeze({
+  /**
+   * @deprecated Model retired on API v3 (`400 / 2015`). Use `SegmentModel.V2`.
+   * Kept as an SDK constant for backwards compatibility.
+   */
   V1: 'v1.0-20250506',
   V2: 'v2.0-20260430',
 });
@@ -172,8 +181,14 @@ export const FbxPreset = Object.freeze({
 
 /** `model` values accepted by the 3D generation endpoints. */
 export const ModelVersion = Object.freeze({
+  /** Public preview. Does not support `quad` or `smart_low_poly`. */
+  H3_5: 'v3.5-20261108',
   H3_1: 'v3.1-20260211',
   H3_0: 'v3.0-20250812',
+  /**
+   * @deprecated Model retired on API v3 (`400 / 2015`). Use `ModelVersion.H3_1` or `ModelVersion.H3_5`.
+   * Kept as an SDK constant for backwards compatibility.
+   */
   H2_5: 'v2.5-20250123',
   P1: 'P1-20260311',
   /**
@@ -294,9 +309,10 @@ export const ExportOrientation = Object.freeze({
 });
 
 /**
- * `texture_quality` levels for 3D generation and re-texturing. `FAST`
- * requires `TextureVersion.V3_5`; other texture models reject it with code
- * 1004 rather than falling back.
+ * `texture_quality` levels for 3D generation and re-texturing. `FAST` runs on
+ * V3.5, so it works on `textToModel`, `imageToModel`, `multiviewToModel`, and
+ * `textureModel` when the texture version is omitted, `TextureVersion.V3_0`,
+ * or `TextureVersion.V3_5` (retired `TextureVersion.V2_5` returns `400 / 2015`).
  */
 export const TextureQuality = Object.freeze({
   FAST: 'fast',

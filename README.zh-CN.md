@@ -379,6 +379,7 @@ TaskStatus.SUCCESS         // 'success'
 Animation.WALK             // 'preset:walk'
 RigType.BIPED              // 'biped'
 RigSpec.MIXAMO             // 'mixamo'
+ModelVersion.H3_5                    // 'v3.5-20261108'
 ModelVersion.H3_1                    // 'v3.1-20260211'
 ModelVersion.P2                      // 'P2-20260801'
 ImageModel.SEEDREAM_V5               // 'seedream_v5'
@@ -408,9 +409,10 @@ OutputFormat.FBX           // 'FBX'
 
 | 常量 | 值 | 适用场景 |
 | --- | --- | --- |
-| `ModelVersion.H3_1` | `v3.1-20260211` | 最高保真几何 + 完整高级参数（推荐）。`textToModel`、`imageToModel`、`multiviewToModel` 在未传 `model` 时自动使用它 |
-| `ModelVersion.H3_0` | `v3.0-20250812` | H3 上一版本 |
-| `ModelVersion.H2_5` | `v2.5-20250123` | 旧版本，不支持 `geometry_quality` |
+| `ModelVersion.H3_5` | `v3.5-20261108` | 公开预览（Public Preview）；不支持 `quad` 和 `smart_low_poly` |
+| `ModelVersion.H3_1` | `v3.1-20260211` | `textToModel`、`imageToModel`、`multiviewToModel` 在未传 `model` 时的默认模型 |
+| `ModelVersion.H3_0` | `v3.0-20250812` | 稳定版，支持高级参数 |
+| `ModelVersion.H2_5` | `v2.5-20250123` | **已废弃**：该模型已在 API v3 下线（HTTP 400，错误码 2015）；常量保留以维持向后兼容 |
 | `ModelVersion.P1`   | `P1-20260311`   | 干净低面拓扑，游戏 / 移动端友好 |
 | `ModelVersion.P2`   | `P2-20260801`   | 新一代 P 系列，支持四边面输出。preview 版 |
 
@@ -422,10 +424,10 @@ P 系列中只有 `ModelVersion.P2` 支持 `quad`，传给 `ModelVersion.P1` 会
 
 | 常量 | 用于 | 说明 |
 | --- | --- | --- |
-| `TextureVersion.V3_5` / `V3_0` / `V2_5` | 生成接口的 `texture_version`、`textureModel` 的 `model` | `TextureQuality.FAST` 和 `delight` 只能配合 `V3_5` |
+| `TextureVersion.V3_5` / `V3_0` / `V2_5` | 生成接口的 `texture_version`、`textureModel` 的 `model` | 省略（生成接口的 `texture_version` / `textureModel` 的 `model`）或传入 `V3_0` 均由服务端在 V3.5 上执行（`delight` 默认 `false`）；显式传入 `V3_5` 时 `delight` 默认 `true`。`TextureQuality.FAST` 在纹理版本省略或设为 `V3_0`、`V3_5` 时均可用于生成接口与 `textureModel`。`V2_5` **已废弃**：该模型已在 API v3 下线（HTTP 400，错误码 2015）；常量保留以维持向后兼容 |
 | `RigModel.V1_0` / `V2_5` / `V3_0` | `rigModel` | 未设置 `model` 时 `rigModel` 会发送 `V3_0`。只有 V3.0 支持 `RigType.OTHERS` 以及 `actorcore` / `unity` / `unreal` / `vrm` 骨骼规范 |
 | `DecimateModel.V1_0` / `V2_0` / `V3_0` | `decimateMesh` | 服务端默认 V2.0；`smart_uv` 只能配合 V3.0 |
-| `SegmentModel.V1` / `V2` | `segmentMesh` | `segmentation_granularity`、`split_by_connectivity`、`ref_image` 只在 V2（Beta）生效 |
+| `SegmentModel.V1` / `V2` | `segmentMesh` | 服务端默认 `V2`；`V1` **已废弃**（已下线，`400 / 2015`） |
 | `CompletionMode.AI_COMPLETION` / `QUICK_CAP` | `completeMesh` | AI 补全（默认）或快速封口 |
 | `FbxPreset.BLENDER` / `MAX_3DS` / `MIXAMO` / `BAKE_SCALE` | `convertModel` | FBX 兼容性预设 |
 
