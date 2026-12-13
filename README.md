@@ -389,6 +389,7 @@ TaskStatus.SUCCESS         // 'success'
 Animation.WALK             // 'preset:walk'
 RigType.BIPED              // 'biped'
 RigSpec.MIXAMO             // 'mixamo'
+ModelVersion.H3_5                    // 'v3.5-20261108'
 ModelVersion.H3_1                    // 'v3.1-20260211'
 ModelVersion.P2                      // 'P2-20260801'
 ImageModel.SEEDREAM_V5               // 'seedream_v5'
@@ -400,9 +401,10 @@ OutputFormat.FBX           // 'FBX'
 
 | Constant | Value | Notes |
 | --- | --- | --- |
-| `ModelVersion.H3_1` | `v3.1-20260211` | Latest, best quality. `textToModel`, `imageToModel` and `multiviewToModel` send it when `model` is unset |
+| `ModelVersion.H3_5` | `v3.5-20261108` | Public preview; does not support `quad` or `smart_low_poly` |
+| `ModelVersion.H3_1` | `v3.1-20260211` | Default when `model` is unset on `textToModel`, `imageToModel` and `multiviewToModel` |
 | `ModelVersion.H3_0` | `v3.0-20250812` | Stable, advanced features |
-| `ModelVersion.H2_5` | `v2.5-20250123` | Legacy; does not accept `geometry_quality` |
+| `ModelVersion.H2_5` | `v2.5-20250123` | **Deprecated** (retired on API v3, `400 / 2015`; constant kept for backwards compatibility) |
 | `ModelVersion.P1` | `P1-20260311` | Low-poly, clean topology |
 | `ModelVersion.P2` | `P2-20260801` | Next-gen P series, quad output. Preview |
 
@@ -412,10 +414,10 @@ OutputFormat.FBX           // 'FBX'
 
 | Constant | Used by | Notes |
 | --- | --- | --- |
-| `TextureVersion.V3_5` / `V3_0` / `V2_5` | `texture_version` on the generation endpoints, `model` on `textureModel` | `TextureQuality.FAST` and `delight` require `V3_5` |
+| `TextureVersion.V3_5` / `V3_0` / `V2_5` | `texture_version` on the generation endpoints, `model` on `textureModel` | Omitting `texture_version` (on generation) / `model` (on `textureModel`) or passing `V3_0` runs on V3.5 (`delight` defaults to `false`); passing `V3_5` explicitly defaults `delight` to `true`. `TextureQuality.FAST` works when the texture version is omitted or set to `V3_0` or `V3_5` on both generation and `textureModel`. `V2_5` is **deprecated** (retired on API v3, `400 / 2015`; constant kept for backwards compatibility) |
 | `RigModel.V1_0` / `V2_5` / `V3_0` | `rigModel` | `rigModel` sends `V3_0` when `model` is unset. Only V3.0 accepts `RigType.OTHERS` and the `actorcore` / `unity` / `unreal` / `vrm` specs |
 | `DecimateModel.V1_0` / `V2_0` / `V3_0` | `decimateMesh` | Server default V2.0; `smart_uv` requires V3.0 |
-| `SegmentModel.V1` / `V2` | `segmentMesh` | `segmentation_granularity`, `split_by_connectivity` and `ref_image` require V2 (beta) |
+| `SegmentModel.V1` / `V2` | `segmentMesh` | Server default `V2`; `V1` is **deprecated** (retired, `400 / 2015`) |
 | `CompletionMode.AI_COMPLETION` / `QUICK_CAP` | `completeMesh` | AI completion (default) or a fast cap of open boundaries |
 | `FbxPreset.BLENDER` / `MAX_3DS` / `MIXAMO` / `BAKE_SCALE` | `convertModel` | FBX compatibility profile |
 
