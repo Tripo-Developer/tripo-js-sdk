@@ -93,6 +93,8 @@ export const RigModel: {
  */
 export const TextureVersion: {
   readonly V3_5: 'v3.5-20260815';
+  /** Must be requested explicitly; only supports `TextureQuality.STANDARD`. */
+  readonly S1_0: 'S-v1.0-20261209';
   /** Still accepted, but the server runs it as `V3_5`. */
   readonly V3_0: 'v3.0-20250812';
   /** @deprecated Retired by Tripo3D on 2026-12-01; requests fail with code 2015. */
@@ -104,6 +106,8 @@ export const DecimateModel: {
   readonly V1_0: 'v1.0';
   readonly V2_0: 'v2.0';
   readonly V3_0: 'v3.0';
+  /** Raises the quad `face_limit` ceiling to 25,000. */
+  readonly V4_0: 'v4.0';
 };
 
 /** `model` values for `segmentMesh`; the server defaults to `V2`. */
@@ -117,6 +121,13 @@ export const SegmentationGranularity: {
   readonly SIMPLE: 'simple';
   readonly BALANCED: 'balanced';
   readonly DETAILED: 'detailed';
+};
+
+/** `segmentation_mode` values for `segmentMesh`; the server defaults to `PART` and ignores unknown values. */
+export const SegmentationMode: {
+  readonly PART: 'part';
+  /** Splits by color region; requires `prompt` and excludes `ref_image`. */
+  readonly COLOR: 'color';
 };
 
 /** `seg_type` values for `smartSegment`. */
@@ -149,6 +160,42 @@ export const FbxPreset: {
   readonly BAKE_SCALE: 'bake_scale';
 };
 
+/** `scale_mode` values for `convertModel`. OBJ output only supports `FACTOR`. */
+export const ScaleMode: {
+  /** Multiplies the model size by `scale_value`. */
+  readonly FACTOR: 'factor';
+  /** Makes the model `scale_value` meters tall. */
+  readonly HEIGHT: 'height';
+  /** Makes the longest side `scale_value` meters long. */
+  readonly LONGEST_SIDE: 'longest_side';
+};
+
+/** `texture_packaging` values for `convertModel`, accepted for FBX output only. */
+export const TexturePackaging: {
+  /** Stores the textures inside the .fbx (default). */
+  readonly EMBEDDED: 'embedded';
+  /** Returns a .zip with the .fbx and its texture folder, which must stay side by side. */
+  readonly ZIP: 'zip';
+};
+
+/** `kind` values for `imageToDepth`; the server defaults to `GRAY`. */
+export const DepthKind: {
+  readonly GRAY: 'gray';
+  readonly COLOR: 'color';
+};
+
+/** `type` values of a `SegmentMaskReply`. */
+export const SegmentMaskReplyType: {
+  /** A text answer without a mask. */
+  readonly REPLY: 'reply';
+  /** A new mask version. */
+  readonly MASK: 'mask';
+  /** Drawing the mask failed; send the message again to retry. */
+  readonly MASK_FAILED: 'mask_failed';
+  /** The session used up its masks or turns; the server has finished it and chosen the latest mask. */
+  readonly LIMIT_REACHED: 'limit_reached';
+};
+
 /** The most task IDs `listTasks` accepts per call. */
 export const MAX_LIST_TASKS: 100;
 
@@ -159,6 +206,12 @@ export const MAX_USAGE_LIMIT: 200;
 export const IDENTITY_TRANSFORM: readonly number[];
 
 export const ModelVersion: {
+  /**
+   * The flagship H series model. It accepts `upscale` and up to 2,000,000
+   * triangles (5,000,000 with detailed geometry), but rejects `quad` and
+   * `smart_low_poly`.
+   */
+  readonly H3_5: 'v3.5-20261108';
   readonly H3_1: 'v3.1-20260211';
   readonly H3_0: 'v3.0-20250812';
   /** @deprecated Retired by Tripo3D on 2026-12-01; requests fail with code 2015. */
@@ -344,8 +397,20 @@ export interface TaskOutput {
   uv_render_url?: string;
   /** Segmented model produced by `smartSegment`. */
   seg_model_url?: string;
-  /** Segmentation mask produced by `smartSegment`. */
+  /** Segmentation mask produced by `smartSegment` or chosen in a segment mask session. */
   mask_url?: string;
+  /** Version of the mask chosen in a segment mask session. */
+  mask_version?: number;
+  /** Depth map produced by `imageToDepth`. */
+  depth_image_url?: string;
+  /** Verdict of `printAutofix`. */
+  printable?: Printable;
+  /**
+   * How an external model was normalized on import:
+   * `normalized = original × normalize_scale + normalize_translation`.
+   */
+  normalize_scale?: number;
+  normalize_translation?: [number, number, number];
   /** Comma-separated part list detected by `smartSegment`. */
   prompt?: string;
   /** IDs of the segmentation and generation tasks `smartSegment` ran internally. */
@@ -356,7 +421,29 @@ export interface TaskOutput {
   [key: string]: any;
 }
 
-export interface Task {
+/** How suitable a model is for 3D printing. */
+export interface Printable {
+  /** True when every part is closed. */
+  watertight: boolean;
+  /** Number of non-manifold vertices and edges. */
+  non_manifold: number;
+  /** Share of the surface thinner than 1 mm, from 0 to 1, or -1 when the model is not watertight. */
+  thinwall_ratio: number;
+}
+
+/** Your own labels for a task, returned with the task, its webhooks and `getUsageHistory`. */
+export interface TaskLabels {
+  /**
+   * Up to 16 pairs. Keys are at most 40 lower-case letters, digits or
+   * underscores and start with a letter; values are 1 to 128 characters
+   * without `@`.
+   */
+  metadata?: Record<string, string>;
+  /** 1 to 64 letters, digits or any of `_.:-`. */
+  external_task_id?: string;
+}
+
+export interface Task extends TaskLabels {
   task_id: string;
   type: string;
   status: TaskStatusValue;
@@ -368,6 +455,9 @@ export interface Task {
    * it as a float — integer parsing truncates fractional credits.
    */
   credits_consumed?: number;
+  /** The same charge as a decimal string in `currency`, e.g. `'2.80'` and `'CNY'`. */
+  cost_amount?: string;
+  currency?: string;
   /** ISO 8601 creation time. */
   created_at?: string;
   /** ISO 8601 completion time; absent until the task reaches a terminal status. */
@@ -381,12 +471,18 @@ export interface Task {
    * creation. `status` stays `'success'` but `output` is absent.
    */
   files_expired?: boolean;
+  /** ISO 8601 time the output files are deleted. */
+  files_expire_at?: string;
   [key: string]: any;
 }
 
 export interface Balance {
   balance: number;
   frozen?: number;
+  /** `balance` and `frozen` as decimal strings in `currency`, e.g. `'700.00'` and `'CNY'`. */
+  balance_amount?: string;
+  frozen_amount?: string;
+  currency?: string;
   [key: string]: any;
 }
 
@@ -398,9 +494,93 @@ export interface UsageRecord {
   status: TaskStatusValue;
   /** Credits consumed, a decimal with up to two places. */
   credits_consumed: number;
+  /** The same charge as a decimal string in `currency`. */
+  cost_amount?: string;
+  currency?: string;
   /** ISO 8601 creation time. */
   created_at: string;
   [key: string]: any;
+}
+
+export interface UsageHistoryOptions {
+  /** Start of the window, inclusive. Strings are RFC 3339 with a UTC offset. */
+  start_time: string | Date;
+  /** End of the window, exclusive, at most 31 days after `start_time`. */
+  end_time: string | Date;
+  /** 1 to 100; the server defaults to 100. */
+  page_size?: number;
+  /** `next_cursor` of the previous page. Keep the window unchanged while paging. */
+  cursor?: string | null;
+}
+
+/** One successful task of a `UsageHistoryPage`. */
+export interface UsageHistoryRecord extends TaskLabels {
+  task_id: string;
+  type: string;
+  /** Absent for task types without a model version. */
+  model_version?: string;
+  status: TaskStatusValue;
+  created_at: string;
+  completed_at?: string;
+  credits_consumed: number;
+  /** The same charge as a decimal string in `currency`. */
+  cost_amount: string;
+  currency: string;
+  [key: string]: any;
+}
+
+export interface UsageHistoryPage {
+  items: UsageHistoryRecord[];
+  has_more: boolean;
+  /** Null on the last page. */
+  next_cursor: string | null;
+}
+
+/** A conversation that produces segmentation masks. */
+export interface SegmentMaskSession {
+  /**
+   * Also a task_id. Once the session has finished with a chosen mask, it can
+   * be used as the `ref_image` of `segmentMesh`.
+   */
+  session_id: string;
+  /** `'ready'` has no mask yet, `'awaiting_confirm'` has at least one. */
+  status: 'ready' | 'awaiting_confirm' | 'closed';
+  turn_count: number;
+  max_turns: number;
+  max_masks: number;
+  /** The chosen mask, or null if there is none (yet). */
+  final_mask_version: number | null;
+  /** ISO 8601. A session still open at this time fails and is billed for what it used. */
+  expires_at: string;
+  created_at: string;
+  /** `mask_url` is a PNG that fills each part with its own color; `prompt` lists the part labels. */
+  masks: Array<{ version: number; mask_url: string; prompt: string; created_at: string }>;
+  messages: Array<{ role: 'user' | 'assistant'; content: string; created_at: string }>;
+  [key: string]: any;
+}
+
+/** The answer to `sendSegmentMaskMessage`, told apart by `type`; see `SegmentMaskReplyType`. */
+export type SegmentMaskReply =
+  | { type: 'reply' | 'mask_failed'; assistant_reply: string }
+  | { type: 'mask'; assistant_reply: string; mask_version: number; mask_url: string }
+  | (SegmentMaskResult & {
+      type: 'limit_reached';
+      assistant_reply?: string;
+      limit_reason: 'max_masks' | 'max_turns';
+    });
+
+/** The settlement of a finished segment mask session. */
+export interface SegmentMaskResult {
+  session_id: string;
+  /** `'success'` when a mask was chosen, `'cancelled'` otherwise. */
+  task_status: TaskStatusValue;
+  mask_version?: number;
+  mask_url?: string;
+  /** Billed number of masks. */
+  masks: number;
+  /** Billed number of turns. */
+  llm_turns: number;
+  charged_credits: number;
 }
 
 export interface PresignedUpload {
@@ -486,13 +666,13 @@ export interface TaskList {
 // ─── Generation param bags ──────────────────────────────────────────────────
 
 /** Texture-model options shared by the 3D generation endpoints. */
-export interface TextureVersionParams {
+export interface TextureVersionParams extends TaskLabels {
   /** See `TextureVersion`; the server defaults to `TextureVersion.V3_5`. */
   texture_version?: string;
   /**
    * Removes baked-in lighting from the texture. The server defaults to
-   * `true` when `TextureVersion.V3_5` is requested explicitly, and to
-   * `false` otherwise.
+   * `true` when `TextureVersion.V3_5` or `S1_0` is requested explicitly, and
+   * to `false` otherwise.
    */
   delight?: boolean;
 }
@@ -516,10 +696,15 @@ export interface TextToModelParams extends TextureVersionParams {
   auto_size?: boolean;
   /**
    * Outputs a quad mesh instead of triangles, which forces the output
-   * format to FBX rather than GLB. Within the P series only
-   * `ModelVersion.P2` accepts it.
+   * format to FBX rather than GLB. `ModelVersion.H3_5` and
+   * `ModelVersion.P1` reject it.
    */
   quad?: boolean;
+  /**
+   * Enhances a low-resolution input before generation at no extra cost. Only
+   * `ModelVersion.H3_5` accepts `true`.
+   */
+  upscale?: boolean;
   smart_low_poly?: boolean;
   generate_parts?: boolean;
   compress?: string;
@@ -550,10 +735,15 @@ export interface ImageToModelParams extends TextureVersionParams {
   orientation?: 'default' | 'align_image';
   /**
    * Outputs a quad mesh instead of triangles, which forces the output
-   * format to FBX rather than GLB. Within the P series only
-   * `ModelVersion.P2` accepts it.
+   * format to FBX rather than GLB. `ModelVersion.H3_5` and
+   * `ModelVersion.P1` reject it.
    */
   quad?: boolean;
+  /**
+   * Enhances a low-resolution input before generation at no extra cost. Only
+   * `ModelVersion.H3_5` accepts `true`.
+   */
+  upscale?: boolean;
   smart_low_poly?: boolean;
   generate_parts?: boolean;
   compress?: string;
@@ -590,10 +780,15 @@ export interface MultiviewToModelParams extends TextureVersionParams {
   auto_size?: boolean;
   /**
    * Outputs a quad mesh instead of triangles, which forces the output
-   * format to FBX rather than GLB. Within the P series only
-   * `ModelVersion.P2` accepts it.
+   * format to FBX rather than GLB. `ModelVersion.H3_5` and
+   * `ModelVersion.P1` reject it.
    */
   quad?: boolean;
+  /**
+   * Enhances a low-resolution input before generation at no extra cost. Only
+   * `ModelVersion.H3_5` accepts `true`.
+   */
+  upscale?: boolean;
   smart_low_poly?: boolean;
   generate_parts?: boolean;
   compress?: string;
@@ -602,7 +797,7 @@ export interface MultiviewToModelParams extends TextureVersionParams {
   [key: string]: any;
 }
 
-export interface TextToImageParams {
+export interface TextToImageParams extends TaskLabels {
   /** Required unless `template` is set. */
   prompt?: string;
   model?: ImageModelValue | (string & {});
@@ -621,7 +816,7 @@ export interface TextToImageParams {
   [key: string]: any;
 }
 
-export interface ImageToImageParams {
+export interface ImageToImageParams extends TaskLabels {
   /** A single reference image. Mutually exclusive with `inputs`. */
   input?: FileInput;
   /**
@@ -644,7 +839,7 @@ export interface ImageToImageParams {
   [key: string]: any;
 }
 
-export interface EditMultiviewParams {
+export interface EditMultiviewParams extends TaskLabels {
   /**
    * The `task_id` of an earlier successful `imageToMultiview` task; nothing
    * else is accepted.
@@ -655,7 +850,7 @@ export interface EditMultiviewParams {
   [key: string]: any;
 }
 
-export interface ConvertModelParams {
+export interface ConvertModelParams extends TaskLabels {
   input: string;
   format: 'GLTF' | 'GLB' | 'USDZ' | 'FBX' | 'OBJ' | 'STL' | '3MF';
   quad?: boolean;
@@ -672,12 +867,18 @@ export interface ConvertModelParams {
   part_names?: string[];
   /** Only OBJ and GLTF honour this. */
   export_vertex_colors?: boolean;
-  /** Uniform output scale; the server defaults to 1. */
+  /** What `scale_value` means; see `ScaleMode`. The two must be set together. */
+  scale_mode?: (typeof ScaleMode)[keyof typeof ScaleMode];
+  /** A multiplier for `ScaleMode.FACTOR`, otherwise the target size in meters: 0.1 for 100 mm. */
+  scale_value?: number;
+  /** Older form of `ScaleMode.FACTOR`; cannot be combined with `scale_mode`. */
   scale_factor?: number;
   /** Strips root motion from animated models. */
   animate_in_place?: boolean;
   export_orientation?: ExportOrientationValue;
   fbx_preset?: (typeof FbxPreset)[keyof typeof FbxPreset];
+  /** See `TexturePackaging`. Only FBX output accepts it. */
+  texture_packaging?: (typeof TexturePackaging)[keyof typeof TexturePackaging];
   [key: string]: any;
 }
 
@@ -695,7 +896,7 @@ export interface TexturePrompt {
   style_image?: FileInput;
 }
 
-export interface TextureModelParams {
+export interface TextureModelParams extends TaskLabels {
   /** The task_id of a Tripo-generated or imported model. */
   input: string;
   /** See `TextureVersion`; the server defaults to `TextureVersion.V3_5`. */
@@ -710,8 +911,8 @@ export interface TextureModelParams {
   texture_alignment?: 'original_image' | 'geometry';
   /**
    * Removes baked-in lighting from the texture. The server defaults to
-   * `true` when `TextureVersion.V3_5` is requested explicitly, and to
-   * `false` otherwise.
+   * `true` when `TextureVersion.V3_5` or `S1_0` is requested explicitly, and
+   * to `false` otherwise.
    */
   delight?: boolean;
   compress?: string;
@@ -726,22 +927,27 @@ export interface TextureModelParams {
   [key: string]: any;
 }
 
-export interface SegmentMeshParams {
+export interface SegmentMeshParams extends TaskLabels {
   input: string;
   /** See `SegmentModel`. */
   model?: string;
+  /** See `SegmentationMode`; the server defaults to `PART`. */
+  segmentation_mode?: (typeof SegmentationMode)[keyof typeof SegmentationMode];
+  /** Guides the split, in at most 1024 characters. Required for `SegmentationMode.COLOR`. */
+  prompt?: string;
   segmentation_granularity?: (typeof SegmentationGranularity)[keyof typeof SegmentationGranularity];
   /** Splits along connected components. The server defaults to `true`. */
   split_by_connectivity?: boolean;
   /**
-   * A file_token or URL of a reference image, such as a segmentation mask;
-   * when set, the two options above are ignored.
+   * A reference image such as a segmentation mask: a file_token, a URL, or the
+   * ID of a segment mask session that finished with a chosen mask. When set,
+   * `prompt` and the two options above are ignored.
    */
   ref_image?: string;
   [key: string]: any;
 }
 
-export interface SmartSegmentParams {
+export interface SmartSegmentParams extends TaskLabels {
   seg_type: (typeof SegType)[keyof typeof SegType];
   /**
    * A file_token, URL or task_id: a PNG, JPEG or WebP image for
@@ -759,14 +965,56 @@ export interface SmartSegmentParams {
   [key: string]: any;
 }
 
-export interface ImageToSplatParams {
+export interface ImageToSplatParams extends TaskLabels {
   /** A file_token or URL of a PNG, JPEG or WebP image, or the task_id of an earlier image generation task. */
   input: string;
   model_seed?: number;
   [key: string]: any;
 }
 
-export interface ImportModelParams {
+export interface ImageToDepthParams extends TaskLabels {
+  /** A file_token or URL of an image, or the task_id of an earlier image generation task. */
+  input: string;
+  /** See `DepthKind`; the server defaults to `GRAY`. */
+  kind?: (typeof DepthKind)[keyof typeof DepthKind];
+  /** Processing resolution, 126 to 2016; the server defaults to 504. */
+  process_res?: number;
+  [key: string]: any;
+}
+
+export interface PrintAutofixParams extends TaskLabels {
+  /**
+   * A task_id, file_token or URL. Files need a lower-case glb, fbx, stl, ply,
+   * obj, usd or usdz extension.
+   */
+  input: string;
+  /**
+   * Intended length of the longest side in millimeters. It only decides which
+   * walls count as thinner than 1 mm; the model is not resized.
+   */
+  max_size_3d_printer: number;
+  /**
+   * Repairs the mesh instead of only checking it. The check is free; a repair
+   * is billed only if it produces a new model.
+   */
+  autofix_3d_printer?: boolean;
+  /** Only `'default'` is supported. */
+  model?: string;
+  [key: string]: any;
+}
+
+export interface SegmentMaskSessionParams {
+  /**
+   * A file_token or URL. Use a square image: masks are square, and do not line
+   * up with the pixels of any other shape.
+   */
+  image: string;
+  /** Opens with a suggested split, billed as one turn. The server defaults to `true`. */
+  auto_analyze?: boolean;
+  [key: string]: any;
+}
+
+export interface ImportModelParams extends TaskLabels {
   /**
    * A file_token or URL of a GLB, GLTF, FBX, OBJ or STL file of at most
    * 150 MB. Use `uploadLargeFile` for files over 60 MB.
@@ -775,7 +1023,7 @@ export interface ImportModelParams {
   [key: string]: any;
 }
 
-export interface CompleteMeshParams {
+export interface CompleteMeshParams extends TaskLabels {
   input: string;
   model?: string;
   part_names?: string[];
@@ -783,7 +1031,7 @@ export interface CompleteMeshParams {
   [key: string]: any;
 }
 
-export interface DecimateMeshParams {
+export interface DecimateMeshParams extends TaskLabels {
   input: string;
   /** See `DecimateModel`. */
   model?: string;
@@ -791,12 +1039,12 @@ export interface DecimateMeshParams {
   quad?: boolean;
   bake?: boolean;
   part_names?: string[];
-  /** Only `DecimateModel.V3_0` accepts this; other models reject the request with code 1004. */
+  /** Only `DecimateModel.V3_0` and `V4_0` accept this; other models reject the request with code 1004. */
   smart_uv?: boolean;
   [key: string]: any;
 }
 
-export interface MeshUVParams {
+export interface MeshUVParams extends TaskLabels {
   /**
    * A generation `task_id`, a `file_token`, or a public model URL. The model
    * must not exceed 80,000 equivalent triangles (a quad counts as two);
@@ -813,7 +1061,7 @@ export interface MeshUVParams {
   [key: string]: any;
 }
 
-export interface RigModelParams {
+export interface RigModelParams extends TaskLabels {
   input: string;
   /**
    * See `RigModel`. Defaults to `RigModel.V3_0` when unset: the API
@@ -826,7 +1074,7 @@ export interface RigModelParams {
   [key: string]: any;
 }
 
-export interface RetargetAnimationParams {
+export interface RetargetAnimationParams extends TaskLabels {
   input: string;
   animation?: string;
   animations?: string[];
@@ -845,6 +1093,8 @@ export class TripoClient {
   getBalance(): Promise<Balance>;
   /** Credits consumed per task, newest first; 50 records unless `limit` is set. */
   getUsage(options?: { limit?: number; offset?: number }): Promise<UsageRecord[]>;
+  /** Successful tasks created in a time window with this API key, newest first. */
+  getUsageHistory(options: UsageHistoryOptions): Promise<UsageHistoryPage>;
   uploadFile(
     file: Blob | ArrayBuffer | Uint8Array | AsyncIterable<Uint8Array>,
     options?: { filename?: string; contentType?: string }
@@ -871,10 +1121,12 @@ export class TripoClient {
   multiviewToModel(params: MultiviewToModelParams): Promise<string>;
   /** The finished task's `output.model_url` is a `.splat` file. */
   imageToSplat(params: ImageToSplatParams): Promise<string>;
+  /** The finished task reports the depth map in `output.depth_image_url`. */
+  imageToDepth(params: ImageToDepthParams): Promise<string>;
 
   textToImage(params: TextToImageParams): Promise<string>;
   imageToImage(params: ImageToImageParams): Promise<string>;
-  imageToMultiview(params: { input: FileInput; [key: string]: any }): Promise<string>;
+  imageToMultiview(params: TaskLabels & { input: FileInput; [key: string]: any }): Promise<string>;
   editMultiview(params: EditMultiviewParams): Promise<string>;
 
   textureModel(params: TextureModelParams): Promise<string>;
@@ -888,8 +1140,31 @@ export class TripoClient {
   completeMesh(params: CompleteMeshParams): Promise<string>;
   decimateMesh(params: DecimateMeshParams): Promise<string>;
   meshUV(params: MeshUVParams): Promise<string>;
+  /** Check a model for 3D printing and optionally repair it; see `output.printable`. */
+  printAutofix(params: PrintAutofixParams): Promise<string>;
 
-  rigCheck(params: { input: string; [key: string]: any }): Promise<string>;
+  /**
+   * Open a conversation that produces a segmentation mask. The server reserves
+   * 200 credits until the session ends, so always finish it.
+   */
+  createSegmentMaskSession(params: SegmentMaskSessionParams): Promise<SegmentMaskSession>;
+  getSegmentMaskSession(sessionId: string): Promise<SegmentMaskSession>;
+  /**
+   * Send an instruction and wait for the answer, for up to 5 minutes.
+   * `onProgress` receives the assistant's interim text.
+   */
+  sendSegmentMaskMessage(
+    sessionId: string,
+    content: string,
+    options?: { onProgress?: (assistantReply: string) => void; signal?: AbortSignal }
+  ): Promise<SegmentMaskReply>;
+  /**
+   * End the session, keeping `mask_version`. Without one the session ends with
+   * no mask, which cannot be undone.
+   */
+  finishSegmentMaskSession(sessionId: string, options?: { mask_version?: number | null }): Promise<SegmentMaskResult>;
+
+  rigCheck(params: TaskLabels & { input: string; [key: string]: any }): Promise<string>;
   rigModel(params: RigModelParams): Promise<string>;
   retargetAnimation(params: RetargetAnimationParams): Promise<string>;
 

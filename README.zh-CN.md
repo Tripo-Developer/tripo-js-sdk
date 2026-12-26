@@ -97,6 +97,7 @@ new TripoClient({
 | `imageToMultiview(params)` | `POST /generation/image-to-multiview` | 单图 → 4 视角图集 |
 | `editMultiview(params)` | `POST /generation/edit-multiview` | 编辑已生成的多视角图集 |
 | `imageToSplat(params)` | `POST /generation/image-to-splat` | 单图 → 3D 高斯泼溅（`.splat`） |
+| `imageToDepth(params)` | `POST /generation/image-to-depth` | 单图 → 深度图；结果在 `output.depth_image_url` |
 
 ### 模型后处理
 
@@ -110,6 +111,11 @@ new TripoClient({
 | `completeMesh(params)` | `POST /mesh/complete` | 网格补全 / 修复 |
 | `decimateMesh(params)` | `POST /mesh/decimate` | 减面 / 重拓扑 |
 | `meshUV(params)` | `POST /mesh/uv` | 重新展 UV，并映射原有贴图 / 骨骼 / 动画；额外返回 UV 布局预览图 |
+| `printAutofix(params)` | `POST /mesh/print-autofix` | 检查可打印性（免费），可选自动修复（产出新模型时收 10 积分）；检查结果在 `output.printable` |
+| `createSegmentMaskSession(params)` | `POST /mesh/segment-mask/sessions` | 建立会话，用对话为图片画分割 Mask；见[对话式分割 Mask](#对话式分割-mask) |
+| `sendSegmentMaskMessage(sessionId, content, opts?)` | `POST /mesh/segment-mask/sessions/{session_id}/messages` | 发送一条指令，返回文字回复或新一版 Mask |
+| `getSegmentMaskSession(sessionId)` | `GET /mesh/segment-mask/sessions/{session_id}` | 查询会话及其全部 Mask 和对话记录 |
+| `finishSegmentMaskSession(sessionId, { mask_version }?)` | `POST /mesh/segment-mask/sessions/{session_id}/finish` | 选定 Mask 版本，结束会话并结算积分 |
 
 ### 动画
 
@@ -132,6 +138,7 @@ new TripoClient({
 | `presignUpload(format)` | `POST /files/presign` | 预留 `file_token` 和用于 PUT 的存储地址 |
 | `getBalance()` | `GET /account/balance` | 查询账户余额 |
 | `getUsage(opts?)` | `GET /account/usage` | 按任务列出积分消耗，最新的在前（`limit` 最大 200，可用 `offset` 翻页） |
+| `getUsageHistory(opts)` | `GET /account/usage/history` | 查询最长 31 天内每个任务的用量，含金额和标签，游标翻页 |
 | `downloadModel(task)` | — | 把任务的主模型 URL 抓取为 `ArrayBuffer` |
 
 `verifyWebhook` 在仅限 Node 的 `@vastai/tripo-sdk/webhooks` 入口里，见 [Webhook](#webhook)。
@@ -203,6 +210,50 @@ const rigId = await client.rigModel({ input: importId });
 ```
 
 传入 `File` 时，`format` 默认取 `file.name` 的扩展名。
+
+### 对话式分割 Mask
+
+在会话里用自然语言描述图片怎么分部件，查看生成的 Mask，不满意就继续提要求。选定的 Mask 可以直接用于 `segmentMesh`：
+
+```js
+import { SegmentMaskReplyType } from '@vastai/tripo-sdk';
+
+const session = await client.createSegmentMaskSession({ image: imageToken });
+
+let version;
+try {
+  // 画一张 Mask 通常需要 30–90 秒。
+  const reply = await client.sendSegmentMaskMessage(session.session_id, '把底座和立柱分成不同部件', {
+    onProgress: (text) => console.log(text),
+  });
+  if (reply.type === SegmentMaskReplyType.MASK) version = reply.mask_version;
+} finally {
+  // 出错时也务必结束会话，结束时才会结算积分。
+  const result = await client.finishSegmentMaskSession(session.session_id, { mask_version: version ?? null });
+  console.log('实扣积分:', result.charged_credits);
+}
+
+// 选定版本后，会话 ID 可以直接作为参考图。
+if (version) {
+  const segmentId = await client.segmentMesh({ input: modelId, ref_image: session.session_id });
+}
+```
+
+建会话会预扣 200 积分。结束时按每张 Mask 15 积分 + 每轮 4 积分结算，最多 200，其余退回；版本传 `null` 表示不选 Mask 直接结束。每个会话最多 8 张 Mask、20 轮、20 分钟。即使客户端超时设得更短，发消息也会最多等待 300 秒；结果不明的失败不会自动重发。达到张数或轮次上限时，回复类型是 `limit_reached`，会话此时已经结算，再次结束只会返回相同结果。
+
+### 给任务打标签
+
+所有创建 v3 任务的方法都支持 `metadata`（字符串键值对）和 `external_task_id`（你自己的 ID）。任务查询、webhook 和 `getUsageHistory` 会原样返回它们，方便与自己的系统对账：
+
+```js
+const taskId = await client.textToModel({
+  prompt: '一把木椅',
+  metadata: { project: 'demo' },
+  external_task_id: 'order-1024',
+});
+```
+
+它们只是标签：`external_task_id` 不会对重复提交去重。
 
 ---
 
@@ -408,12 +459,13 @@ OutputFormat.FBX           // 'FBX'
 
 | 常量 | 值 | 适用场景 |
 | --- | --- | --- |
+| `ModelVersion.H3_5` | `v3.5-20261108` | 最新旗舰，细节最好，三角面上限 200 万，也是唯一支持 `upscale` 的模型。不支持 `quad` 和 `smart_low_poly` |
 | `ModelVersion.H3_1` | `v3.1-20260211` | 高精度版本，也支持四边面与智能低模。`textToModel`、`imageToModel`、`multiviewToModel` 在未传 `model` 时自动使用它 |
 | `ModelVersion.H3_0` | `v3.0-20250812` | H3 上一版本 |
 | `ModelVersion.P1`   | `P1-20260311`   | 干净低面拓扑，游戏 / 移动端友好 |
 | `ModelVersion.P2`   | `P2-20260801`   | 新一代 P 系列，原生四边面输出 |
 
-P 系列中只有 `ModelVersion.P2` 支持 `quad`，传给 `ModelVersion.P1` 会返回 `400`。P1 同样不支持 `smart_low_poly`、`generate_parts` 和 `geometry_quality`。
+`quad` 只有 H3.1、H3.0 和 `ModelVersion.P2` 支持，传给 `ModelVersion.P1` 会返回 `400`。P1 同样不支持 `smart_low_poly`、`generate_parts` 和 `geometry_quality`。
 
 另外，开启 `quad` 会把输出格式强制为 **FBX** 而非 GLB，所以请从 `model_url` 推导扩展名，不要假定是 `.glb` —— 用 `modelFilename(downloaded, name)` 即可。
 
@@ -421,12 +473,15 @@ P 系列中只有 `ModelVersion.P2` 支持 `quad`，传给 `ModelVersion.P1` 会
 
 | 常量 | 用于 | 说明 |
 | --- | --- | --- |
-| `TextureVersion.V3_5` / `V3_0` | 生成接口的 `texture_version`、`textureModel` 的 `model` | 服务端默认 V3.5；传 V3.0 也按 V3.5 执行 |
+| `TextureVersion.V3_5` / `V3_0` / `S1_0` | 生成接口的 `texture_version`、`textureModel` 的 `model` | 服务端默认 V3.5；传 V3.0 也按 V3.5 执行；S1.0 是最新的贴图模型，只支持 `standard` 质量 |
 | `RigModel.V1_0` / `V2_5` / `V3_0` | `rigModel` | 未设置 `model` 时 `rigModel` 会发送 `V3_0`。只有 V3.0 支持 `RigType.OTHERS` 以及 `actorcore` / `unity` / `unreal` / `vrm` 骨骼规范 |
-| `DecimateModel.V1_0` / `V2_0` / `V3_0` | `decimateMesh` | 服务端默认 V2.0；`smart_uv` 只能配合 V3.0 |
+| `DecimateModel.V1_0` / `V2_0` / `V3_0` / `V4_0` | `decimateMesh` | 服务端默认 V2.0；`smart_uv` 只能配合 V3.0 或 V4.0 |
 | `SegmentModel.V2` | `segmentMesh` | 服务端默认版本 |
 | `CompletionMode.AI_COMPLETION` / `QUICK_CAP` | `completeMesh` | AI 补全（默认）或快速封口 |
 | `FbxPreset.BLENDER` / `MAX_3DS` / `MIXAMO` / `BAKE_SCALE` | `convertModel` | FBX 兼容性预设 |
+| `ScaleMode.FACTOR` / `HEIGHT` / `LONGEST_SIDE` | `convertModel` | 须与 `scale_value` 同时传：倍数，或以**米**为单位的目标尺寸。不能与旧参数 `scale_factor` 同用 |
+| `TexturePackaging.EMBEDDED` / `ZIP` | `convertModel` | 仅限 FBX 输出：贴图嵌在文件里（默认），或输出一个包含 FBX 和贴图目录的 ZIP |
+| `SegmentationMode.PART` / `COLOR` | `segmentMesh` | 按部件拆分（默认）或按颜色区域拆分；按颜色时必须传 `prompt`，且不能带参考图 |
 
 重新贴图使用嵌套的 `texture_prompt`。`text`、`image`、`images` 三者互斥，`style_image` 只能和 `text` 搭配：
 
@@ -493,6 +548,7 @@ src/
   index.js         # 公共导出
   client.js        # TripoClient —— 所有 API 方法
   http.js          # fetch 封装（重试 + envelope 解析）
+  segment-mask.js  # 分割会话的事件流解析
   errors.js        # 错误层级
   constants.js     # 枚举（TaskStatus、Animation……）
   utils.js         # 工具函数（文件描述符归一化、sleep、compact）

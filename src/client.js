@@ -11,8 +11,16 @@
  */
 
 import { HttpClient } from './http.js';
-import { DEFAULT_BASE_URL, ModelVersion, RigModel, TaskStatus, TERMINAL_STATUSES } from './constants.js';
+import {
+  DEFAULT_BASE_URL,
+  ModelVersion,
+  RigModel,
+  SegmentationMode,
+  TaskStatus,
+  TERMINAL_STATUSES,
+} from './constants.js';
 import { TripoError, TripoRequestError, TripoTaskError, TripoTimeoutError } from './errors.js';
+import { readSegmentMaskStream } from './segment-mask.js';
 import { compact, sleep, toFileDescriptor, toViewList } from './utils.js';
 
 /** The most task IDs `POST /v3/tasks/list` accepts per call. */
@@ -26,6 +34,12 @@ export const MAX_USAGE_LIMIT = 200;
  * a model that needs no adjustment.
  */
 export const IDENTITY_TRANSFORM = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+/**
+ * Replaces a shorter client timeout while the server runs a model: drawing a
+ * segmentation mask can take over three minutes.
+ */
+const SEGMENT_MASK_TIMEOUT_MS = 300_000;
 
 export class TripoClient {
   /**
@@ -86,6 +100,34 @@ export class TripoClient {
     }
     const data = await this.http.request('/account/usage', { query: { limit, offset } });
     return data ?? [];
+  }
+
+  /**
+   * GET /v3/account/usage/history — tasks created in a time window with this
+   * API key, newest first. Unlike `getUsage` it lists successful tasks only.
+   * The server allows 60 calls per minute.
+   *
+   * @param {{
+   *   start_time: string | Date,
+   *   end_time: string | Date,
+   *   page_size?: number,
+   *   cursor?: string | null,
+   * }} options
+   *   `start_time` (inclusive) and `end_time` (exclusive) may span at most 31
+   *   days; as strings they are RFC 3339 with a UTC offset. `page_size` is 1
+   *   to 100 (server default 100). `cursor` is the previous page's
+   *   `next_cursor`; keep the window unchanged while paging.
+   * @returns {Promise<{ items: any[], has_more: boolean, next_cursor: string | null }>}
+   */
+  async getUsageHistory(options) {
+    const { start_time, end_time, page_size, cursor } = options ?? {};
+    if (!start_time || !end_time) {
+      throw new TypeError('getUsageHistory: `start_time` and `end_time` are required.');
+    }
+    const iso = (t) => (t instanceof Date ? t.toISOString() : t);
+    return this.http.request('/account/usage/history', {
+      query: { start_time: iso(start_time), end_time: iso(end_time), page_size, cursor },
+    });
   }
 
   // ─────────────────────────────── Files ────────────────────────────────────
@@ -270,9 +312,11 @@ export class TripoClient {
    *   geometry_quality?: 'standard' | 'detailed',
    *   face_limit?: number,
    *   auto_size?: boolean,
-   *   // `quad` forces the output format to FBX rather than GLB, and within
-   *   // the P series only `ModelVersion.P2` accepts it.
+   *   // `quad` forces the output format to FBX rather than GLB.
+   *   // `ModelVersion.H3_5` and `ModelVersion.P1` reject it.
    *   quad?: boolean,
+   *   // Enhances a low-resolution input; only `ModelVersion.H3_5` accepts it.
+   *   upscale?: boolean,
    *   smart_low_poly?: boolean,
    *   generate_parts?: boolean,
    *   compress?: string,
@@ -314,9 +358,11 @@ export class TripoClient {
    *   face_limit?: number,
    *   auto_size?: boolean,
    *   orientation?: 'default' | 'align_image',
-   *   // `quad` forces the output format to FBX rather than GLB, and within
-   *   // the P series only `ModelVersion.P2` accepts it.
+   *   // `quad` forces the output format to FBX rather than GLB.
+   *   // `ModelVersion.H3_5` and `ModelVersion.P1` reject it.
    *   quad?: boolean,
+   *   // Enhances a low-resolution input; only `ModelVersion.H3_5` accepts it.
+   *   upscale?: boolean,
    *   smart_low_poly?: boolean,
    *   generate_parts?: boolean,
    *   compress?: string,
@@ -411,6 +457,22 @@ export class TripoClient {
   async imageToSplat(params) {
     if (!params?.input) throw new TypeError('imageToSplat: `input` is required (url, file_token, or task_id).');
     const { task_id } = await this.#createTask('/generation/image-to-splat', params);
+    return task_id;
+  }
+
+  /**
+   * POST /v3/generation/image-to-depth — estimate a depth map from one image.
+   * The finished task reports it in `output.depth_image_url`.
+   *
+   * @param {{ input: string, kind?: 'gray' | 'color', process_res?: number, [k: string]: any }} params
+   *   `input` is a file_token or URL of an image, or the task_id of an earlier
+   *   image generation task. `process_res` is the processing resolution, from
+   *   126 to 2016 (server default 504).
+   * @returns {Promise<string>} task_id
+   */
+  async imageToDepth(params) {
+    if (!params?.input) throw new TypeError('imageToDepth: `input` is required (url, file_token, or task_id).');
+    const { task_id } = await this.#createTask('/generation/image-to-depth', params);
     return task_id;
   }
 
@@ -599,6 +661,11 @@ export class TripoClient {
   /**
    * POST /v3/models/convert — convert a completed model to another format.
    *
+   * `scale_mode` and `scale_value` go together: the value is a multiplier for
+   * `ScaleMode.FACTOR`, and otherwise the target size in meters (0.1 for
+   * 100 mm). `scale_factor` is the older form of `ScaleMode.FACTOR` and
+   * cannot be combined with them.
+   *
    * @param {{
    *   input: string,
    *   format: 'GLTF' | 'GLB' | 'USDZ' | 'FBX' | 'OBJ' | 'STL' | '3MF',
@@ -616,17 +683,27 @@ export class TripoClient {
    *   part_names?: string[],
    *   // Only OBJ and GLTF honour `export_vertex_colors`.
    *   export_vertex_colors?: boolean,
+   *   scale_mode?: 'factor' | 'height' | 'longest_side',
+   *   scale_value?: number,
    *   scale_factor?: number,
    *   // Strips root motion from animated models.
    *   animate_in_place?: boolean,
    *   export_orientation?: '+x' | '-x' | '+y' | '-y',
    *   fbx_preset?: 'blender' | '3dsmax' | 'mixamo' | 'bake_scale',
+   *   // Only FBX output accepts `texture_packaging`.
+   *   texture_packaging?: 'embedded' | 'zip',
    *   [k: string]: any,
    * }} params
    */
   async convertModel(params) {
     if (!params?.input) throw new TypeError('convertModel: `input` is required.');
     if (!params?.format) throw new TypeError('convertModel: `format` is required.');
+    if ((params.scale_mode == null) !== (params.scale_value == null)) {
+      throw new TypeError('convertModel: `scale_mode` and `scale_value` must be set together.');
+    }
+    if (params.scale_mode != null && params.scale_factor != null) {
+      throw new TypeError('convertModel: `scale_mode` and `scale_factor` are mutually exclusive.');
+    }
     const { task_id } = await this.#createTask('/models/convert', params);
     return task_id;
   }
@@ -634,13 +711,19 @@ export class TripoClient {
   /**
    * POST /v3/mesh/segment — semantic segmentation of a mesh.
    *
-   * When `ref_image` (a file_token or URL, such as a segmentation mask) is
-   * set, `segmentation_granularity` and `split_by_connectivity` (server
-   * default `true`) are ignored.
+   * `ref_image` is a reference image such as a segmentation mask: a
+   * file_token, a URL, or the ID of a segment mask session that finished with
+   * a chosen mask. When it is set, `prompt`, `segmentation_granularity` and
+   * `split_by_connectivity` (server default `true`) are ignored.
+   *
+   * `SegmentationMode.COLOR` splits by color region; it requires `prompt` (at
+   * most 1024 characters) and cannot be combined with `ref_image`.
    *
    * @param {{
    *   input: string,
    *   model?: string,
+   *   segmentation_mode?: 'part' | 'color',
+   *   prompt?: string,
    *   segmentation_granularity?: 'simple' | 'balanced' | 'detailed',
    *   split_by_connectivity?: boolean,
    *   ref_image?: string,
@@ -649,6 +732,14 @@ export class TripoClient {
    */
   async segmentMesh(params) {
     if (!params?.input) throw new TypeError('segmentMesh: `input` is required.');
+    if (params.segmentation_mode === SegmentationMode.COLOR) {
+      if (!params.prompt?.trim()) {
+        throw new TypeError('segmentMesh: `prompt` is required for SegmentationMode.COLOR.');
+      }
+      if (params.ref_image != null) {
+        throw new TypeError('segmentMesh: `ref_image` cannot be combined with SegmentationMode.COLOR.');
+      }
+    }
     const { task_id } = await this.#createTask('/mesh/segment', params);
     return task_id;
   }
@@ -713,8 +804,8 @@ export class TripoClient {
 
   /**
    * POST /v3/mesh/decimate — retopology / face-count reduction. Only
-   * `DecimateModel.V3_0` accepts `smart_uv`; other models reject the
-   * request with code 1004.
+   * `DecimateModel.V3_0` and `V4_0` accept `smart_uv`; other models reject
+   * the request with code 1004.
    *
    * @param {{
    *   input: string,
@@ -772,6 +863,125 @@ export class TripoClient {
     if (!params?.input) throw new TypeError('importModel: `input` (file_token or URL) is required.');
     const { task_id } = await this.#createTask('/models/import', params);
     return task_id;
+  }
+
+  /**
+   * POST /v3/mesh/print-autofix — check a model for 3D printing and optionally
+   * repair it. The finished task reports its findings in `output.printable`,
+   * and a repaired model, if one was needed, in `output.model_url`.
+   *
+   * @param {{
+   *   input: string,
+   *   max_size_3d_printer: number,
+   *   autofix_3d_printer?: boolean,
+   *   model?: string,
+   *   [k: string]: any,
+   * }} params
+   *   `input` is a task_id, file_token or URL; files need a lower-case glb,
+   *   fbx, stl, ply, obj, usd or usdz extension. `max_size_3d_printer` is the
+   *   intended length of the longest side in millimeters: it only decides
+   *   which walls count as thinner than 1 mm, and the model is not resized.
+   *   Checking is free; `autofix_3d_printer` is billed only if it produces a
+   *   new model.
+   * @returns {Promise<string>} task_id
+   */
+  async printAutofix(params) {
+    if (!params?.input) throw new TypeError('printAutofix: `input` is required.');
+    if (!(params.max_size_3d_printer > 0)) {
+      throw new TypeError('printAutofix: `max_size_3d_printer` (millimeters) must be a positive number.');
+    }
+    const { task_id } = await this.#createTask('/mesh/print-autofix', params);
+    return task_id;
+  }
+
+  // ──────────────────────── Segment mask sessions ───────────────────────────
+
+  /**
+   * POST /v3/mesh/segment-mask/sessions — open a conversation that turns an
+   * image and plain-language instructions into a segmentation mask.
+   *
+   * The server reserves 200 credits and returns the unused part when the
+   * session ends, so always end it with `finishSegmentMaskSession`. A session
+   * expires 20 minutes after creation.
+   *
+   * @param {{ image: string, auto_analyze?: boolean, [k: string]: any }} params
+   *   `image` is a file_token or URL. Use a square image: masks are square,
+   *   and do not line up with the pixels of any other shape. `auto_analyze`
+   *   (server default `true`) opens with a suggested split, billed as a turn.
+   * @returns {Promise<any>} The session; `session_id` is also a task_id.
+   */
+  async createSegmentMaskSession(params) {
+    if (!params?.image) throw new TypeError('createSegmentMaskSession: `image` is required (url or file_token).');
+    return this.http.request('/mesh/segment-mask/sessions', {
+      method: 'POST',
+      json: compact(params),
+      timeoutMs: Math.max(this.http.timeoutMs, SEGMENT_MASK_TIMEOUT_MS),
+    });
+  }
+
+  /**
+   * GET /v3/mesh/segment-mask/sessions/{session_id} — every mask version and
+   * message so far.
+   * @param {string} sessionId
+   */
+  async getSegmentMaskSession(sessionId) {
+    if (!sessionId) throw new TypeError('getSegmentMaskSession: `sessionId` is required.');
+    return this.http.request(segmentMaskPath(sessionId));
+  }
+
+  /**
+   * POST /v3/mesh/segment-mask/sessions/{session_id}/messages — send an
+   * instruction of at most 4,000 characters and wait for the answer. Drawing
+   * a mask usually takes 30 to 90 seconds, so the request may run for 5
+   * minutes even if the client `timeoutMs` is shorter.
+   *
+   * A session handles one message at a time and rejects others meanwhile. If
+   * the call fails with an `indeterminate` error, look the outcome up with
+   * `getSegmentMaskSession` before sending the message again.
+   *
+   * @param {string} sessionId
+   * @param {string} content
+   * @param {{ onProgress?: (assistantReply: string) => void, signal?: AbortSignal }} [options]
+   *   `onProgress` streams the response and receives the assistant's interim
+   *   text while the mask is being drawn.
+   * @returns {Promise<any>} See `SegmentMaskReplyType` for its `type`.
+   */
+  async sendSegmentMaskMessage(sessionId, content, options = {}) {
+    if (!sessionId) throw new TypeError('sendSegmentMaskMessage: `sessionId` is required.');
+    if (!content?.trim()) throw new TypeError('sendSegmentMaskMessage: `content` is required.');
+    const { onProgress, signal } = options;
+    return this.http.request(segmentMaskPath(sessionId, '/messages'), {
+      method: 'POST',
+      json: onProgress ? { content, stream: true } : { content },
+      timeoutMs: Math.max(this.http.timeoutMs, SEGMENT_MASK_TIMEOUT_MS),
+      signal,
+      onStream: onProgress && ((body) => readSegmentMaskStream(body, onProgress)),
+    });
+  }
+
+  /**
+   * POST /v3/mesh/segment-mask/sessions/{session_id}/finish — end the session
+   * and settle its cost: 15 credits per mask plus 4 per turn, at most 200.
+   * Calling it again returns the same result.
+   *
+   * @param {string} sessionId
+   * @param {{ mask_version?: number | null }} [options]
+   *   `mask_version` chooses the mask to keep. Leave it out, or pass `null`,
+   *   to end the session without one, which cannot be undone.
+   */
+  async finishSegmentMaskSession(sessionId, options = {}) {
+    if (!sessionId) throw new TypeError('finishSegmentMaskSession: `sessionId` is required.');
+    const version = options.mask_version;
+    // An undefined version is most likely read from a reply without a mask;
+    // sending it would silently discard the session's masks.
+    if ('mask_version' in options && version !== null && !(Number.isInteger(version) && version > 0)) {
+      throw new TypeError(`finishSegmentMaskSession: \`mask_version\` must be a positive integer or null, got ${version}.`);
+    }
+    return this.http.request(segmentMaskPath(sessionId, '/finish'), {
+      method: 'POST',
+      json: version != null ? { mask_version: version } : {},
+      idempotent: true,
+    });
   }
 
   // ─────────────────────────── Animation ────────────────────────────────────
@@ -891,6 +1101,10 @@ export class TripoClient {
     const payload = compact(params ?? {});
     return this.http.request(path, { method: 'POST', json: payload });
   }
+}
+
+function segmentMaskPath(sessionId, suffix = '') {
+  return `/mesh/segment-mask/sessions/${encodeURIComponent(sessionId)}${suffix}`;
 }
 
 function normalizeTexturePrompt(prompt) {

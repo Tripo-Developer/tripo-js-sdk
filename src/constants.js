@@ -100,6 +100,8 @@ export const TextureVersion = Object.freeze({
   V3_0: 'v3.0-20250812',
   /** @deprecated Retired by Tripo3D on 2026-12-01; requests fail with code 2015. */
   V2_5: 'v2.5-20250123',
+  /** Must be requested explicitly; only supports `TextureQuality.STANDARD`. */
+  S1_0: 'S-v1.0-20261209',
 });
 
 /**
@@ -111,6 +113,8 @@ export const DecimateModel = Object.freeze({
   V1_0: 'v1.0',
   V2_0: 'v2.0',
   V3_0: 'v3.0',
+  /** Raises the quad `face_limit` ceiling to 25,000. */
+  V4_0: 'v4.0',
 });
 
 /**
@@ -174,6 +178,12 @@ export const FbxPreset = Object.freeze({
 
 /** `model` values accepted by the 3D generation endpoints. */
 export const ModelVersion = Object.freeze({
+  /**
+   * The flagship H series model. It accepts `upscale` and up to 2,000,000
+   * triangles (5,000,000 with detailed geometry), but rejects `quad` and
+   * `smart_low_poly`.
+   */
+  H3_5: 'v3.5-20261108',
   H3_1: 'v3.1-20260211',
   H3_0: 'v3.0-20250812',
   /** @deprecated Retired by Tripo3D on 2026-12-01; requests fail with code 2015. */
@@ -359,4 +369,56 @@ export const TextureFormat = Object.freeze({
   TARGA: 'TARGA',
   TIFF: 'TIFF',
   WEBP: 'WEBP',
+});
+
+/**
+ * `segmentation_mode` values for `segmentMesh`. The server defaults to `PART`
+ * and ignores unknown values.
+ */
+export const SegmentationMode = Object.freeze({
+  PART: 'part',
+  /** Splits by color region; requires `prompt` and excludes `ref_image`. */
+  COLOR: 'color',
+});
+
+/**
+ * `scale_mode` values for `convertModel`, which decide what `scale_value`
+ * means. OBJ output only supports `FACTOR`.
+ */
+export const ScaleMode = Object.freeze({
+  /** Multiplies the model size by `scale_value`. */
+  FACTOR: 'factor',
+  /** Makes the model `scale_value` meters tall. */
+  HEIGHT: 'height',
+  /** Makes the longest side `scale_value` meters long. */
+  LONGEST_SIDE: 'longest_side',
+});
+
+/** `texture_packaging` values for `convertModel`, accepted for FBX output only. */
+export const TexturePackaging = Object.freeze({
+  /** Stores the textures inside the .fbx (default). */
+  EMBEDDED: 'embedded',
+  /** Returns a .zip with the .fbx and its texture folder, which must stay side by side. */
+  ZIP: 'zip',
+});
+
+/** `kind` values for `imageToDepth`; the server defaults to `GRAY`. */
+export const DepthKind = Object.freeze({
+  GRAY: 'gray',
+  COLOR: 'color',
+});
+
+/** `type` values of a `sendSegmentMaskMessage` reply. */
+export const SegmentMaskReplyType = Object.freeze({
+  /** A text answer without a mask. */
+  REPLY: 'reply',
+  /** A new mask version. */
+  MASK: 'mask',
+  /** Drawing the mask failed; send the message again to retry. */
+  MASK_FAILED: 'mask_failed',
+  /**
+   * The session used up its masks or turns. The server has finished it and
+   * chosen the latest mask.
+   */
+  LIMIT_REACHED: 'limit_reached',
 });

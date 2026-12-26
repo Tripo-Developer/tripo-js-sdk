@@ -104,6 +104,7 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | `imageToMultiview(params)` | `POST /generation/image-to-multiview` | Image → 4-view sheet |
 | `editMultiview(params)` | `POST /generation/edit-multiview` | Refine multiview output |
 | `imageToSplat(params)` | `POST /generation/image-to-splat` | Single image → 3D Gaussian splat (`.splat`) |
+| `imageToDepth(params)` | `POST /generation/image-to-depth` | Single image → depth map; result in `output.depth_image_url` |
 
 ### Model post-processing
 
@@ -117,6 +118,11 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | `completeMesh(params)` | `POST /mesh/complete` | Mesh completion / repair |
 | `decimateMesh(params)` | `POST /mesh/decimate` | Retopology / face-count reduction |
 | `meshUV(params)` | `POST /mesh/uv` | Re-unwrap UVs, remapping textures / rig / animations; also returns a UV layout preview |
+| `printAutofix(params)` | `POST /mesh/print-autofix` | Printability check (free), with optional repair (10 credits when it produces a new model); check result in `output.printable` |
+| `createSegmentMaskSession(params)` | `POST /mesh/segment-mask/sessions` | Open a chat session that draws a segmentation mask for an image; see [Interactive segmentation masks](#interactive-segmentation-masks) |
+| `sendSegmentMaskMessage(sessionId, content, opts?)` | `POST /mesh/segment-mask/sessions/{session_id}/messages` | Send one instruction; the reply is text or a new mask version |
+| `getSegmentMaskSession(sessionId)` | `GET /mesh/segment-mask/sessions/{session_id}` | Fetch the session with all its masks and messages |
+| `finishSegmentMaskSession(sessionId, { mask_version }?)` | `POST /mesh/segment-mask/sessions/{session_id}/finish` | Pick a mask version, close the session and settle its credits |
 
 ### Animation
 
@@ -139,6 +145,7 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | `presignUpload(format)` | `POST /files/presign` | Reserve a `file_token` and a storage URL to PUT to |
 | `getBalance()` | `GET /account/balance` | Account credit balance |
 | `getUsage(opts?)` | `GET /account/usage` | Credits consumed per task, newest first (`limit` up to 200, `offset`) |
+| `getUsageHistory(opts)` | `GET /account/usage/history` | Per-task usage in a time window of up to 31 days, with amounts and labels; cursor-paged |
 | `downloadModel(task)` | — | Download the primary model URL to an `ArrayBuffer` |
 
 `verifyWebhook` lives in the Node-only `@vastai/tripo-sdk/webhooks` entry point; see [Webhooks](#webhooks).
@@ -215,6 +222,50 @@ const rigId = await client.rigModel({ input: importId });
 ```
 
 `format` defaults to the extension of `file.name` when you pass a `File`.
+
+### Interactive segmentation masks
+
+A mask session lets you describe in plain language how an image should be split into parts, review the mask, and ask for changes. The chosen mask then drives `segmentMesh`:
+
+```js
+import { SegmentMaskReplyType } from '@vastai/tripo-sdk';
+
+const session = await client.createSegmentMaskSession({ image: imageToken });
+
+let version;
+try {
+  // Drawing a mask usually takes 30–90 seconds.
+  const reply = await client.sendSegmentMaskMessage(session.session_id, 'Split the base and the posts into separate parts', {
+    onProgress: (text) => console.log(text),
+  });
+  if (reply.type === SegmentMaskReplyType.MASK) version = reply.mask_version;
+} finally {
+  // Always finish the session, even after an error: that is what settles the bill.
+  const result = await client.finishSegmentMaskSession(session.session_id, { mask_version: version ?? null });
+  console.log('credits charged:', result.charged_credits);
+}
+
+// The session ID works as the reference image once a version was picked.
+if (version) {
+  const segmentId = await client.segmentMesh({ input: modelId, ref_image: session.session_id });
+}
+```
+
+Opening a session holds 200 credits. Finishing charges 15 per mask plus 4 per turn, at most 200, and releases the rest; pass `null` as the version to close without picking a mask. A session is limited to 8 masks, 20 turns and 20 minutes. Messages wait up to 300 seconds regardless of a shorter client timeout, and are never resent automatically after an ambiguous failure. At the mask or turn limit the reply type is `limit_reached` and the session is already settled; finishing it again just returns the same result.
+
+### Labelling tasks
+
+Every method that creates a v3 task accepts `metadata` (string key/value pairs) and `external_task_id` (your own ID). Both come back unchanged in task queries, webhooks and `getUsageHistory`, which makes it easy to match Tripo tasks to your own records:
+
+```js
+const taskId = await client.textToModel({
+  prompt: 'a wooden chair',
+  metadata: { project: 'demo' },
+  external_task_id: 'order-1024',
+});
+```
+
+They are labels only: `external_task_id` does not deduplicate submissions.
 
 ---
 
@@ -399,23 +450,27 @@ OutputFormat.FBX           // 'FBX'
 
 | Constant | Value | Notes |
 | --- | --- | --- |
+| `ModelVersion.H3_5` | `v3.5-20261108` | Latest flagship: highest detail, up to 2M triangles, and the only model that accepts `upscale`. Rejects `quad` and `smart_low_poly` |
 | `ModelVersion.H3_1` | `v3.1-20260211` | High precision; also outputs quads and smart low-poly. `textToModel`, `imageToModel` and `multiviewToModel` send it when `model` is unset |
 | `ModelVersion.H3_0` | `v3.0-20250812` | Stable, advanced features |
 | `ModelVersion.P1` | `P1-20260311` | Low-poly, clean topology |
 | `ModelVersion.P2` | `P2-20260801` | Next-gen P series, native quad output |
 
-`quad` is accepted only by `ModelVersion.P2` within the P series — sending it with `ModelVersion.P1` returns a `400`. P1 also rejects `smart_low_poly`, `generate_parts`, and `geometry_quality`. Enabling `quad` also forces the output format to **FBX** instead of GLB, so derive the file extension from `model_url` rather than assuming `.glb` — use `modelFilename(downloaded, name)` for that.
+`quad` is accepted by H3.1, H3.0 and `ModelVersion.P2` — sending it with `ModelVersion.P1` returns a `400`. P1 also rejects `smart_low_poly`, `generate_parts`, and `geometry_quality`. Enabling `quad` also forces the output format to **FBX** instead of GLB, so derive the file extension from `model_url` rather than assuming `.glb` — use `modelFilename(downloaded, name)` for that.
 
 ### Texture, rigging and post-processing models
 
 | Constant | Used by | Notes |
 | --- | --- | --- |
-| `TextureVersion.V3_5` / `V3_0` | `texture_version` on the generation endpoints, `model` on `textureModel` | Server default V3.5; V3.0 now runs as V3.5 |
+| `TextureVersion.V3_5` / `V3_0` / `S1_0` | `texture_version` on the generation endpoints, `model` on `textureModel` | Server default V3.5; V3.0 now runs as V3.5; S1.0 is the newest texture model and accepts only `standard` quality |
 | `RigModel.V1_0` / `V2_5` / `V3_0` | `rigModel` | `rigModel` sends `V3_0` when `model` is unset. Only V3.0 accepts `RigType.OTHERS` and the `actorcore` / `unity` / `unreal` / `vrm` specs |
-| `DecimateModel.V1_0` / `V2_0` / `V3_0` | `decimateMesh` | Server default V2.0; `smart_uv` requires V3.0 |
+| `DecimateModel.V1_0` / `V2_0` / `V3_0` / `V4_0` | `decimateMesh` | Server default V2.0; `smart_uv` requires V3.0 or V4.0 |
 | `SegmentModel.V2` | `segmentMesh` | Server default |
 | `CompletionMode.AI_COMPLETION` / `QUICK_CAP` | `completeMesh` | AI completion (default) or a fast cap of open boundaries |
 | `FbxPreset.BLENDER` / `MAX_3DS` / `MIXAMO` / `BAKE_SCALE` | `convertModel` | FBX compatibility profile |
+| `ScaleMode.FACTOR` / `HEIGHT` / `LONGEST_SIDE` | `convertModel` | Send together with `scale_value`: a multiplier, or a target size in **metres**. Cannot be combined with the older `scale_factor` |
+| `TexturePackaging.EMBEDDED` / `ZIP` | `convertModel` | FBX output only: textures embedded in the file (default), or a ZIP holding the FBX and its texture folder |
+| `SegmentationMode.PART` / `COLOR` | `segmentMesh` | Split by part (default) or by color region; color needs `prompt` and no reference image |
 
 Re-texturing takes a nested `texture_prompt`. `text`, `image` and `images` are mutually exclusive, and `style_image` only goes with `text`:
 
@@ -479,6 +534,7 @@ src/
   index.js         # public exports
   client.js        # TripoClient — all API methods
   http.js          # fetch wrapper with retry + envelope parsing
+  segment-mask.js  # event-stream parsing for mask sessions
   errors.js        # error hierarchy
   constants.js     # enums (TaskStatus, Animation, …)
   utils.js         # helpers (file descriptor coercion, sleep, compact)

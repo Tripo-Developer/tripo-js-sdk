@@ -12,7 +12,7 @@
  *     raise `TripoAPIError` / `TripoRequestError` as appropriate.
  */
 
-import { TripoAPIError, TripoRequestError } from './errors.js';
+import { TripoAPIError, TripoError, TripoRequestError } from './errors.js';
 
 /**
  * Retry safety classification.
@@ -74,6 +74,9 @@ const INDETERMINATE_HINT =
  *   Non-idempotent requests are not retried once the server may have seen
  *   them; set this to `true` only if the endpoint deduplicates submissions.
  * @property {boolean} [raw]               When true, resolve with the raw Response.
+ * @property {(body: ReadableStream<Uint8Array>) => Promise<any>} [onStream]
+ *   Consumes a `text/event-stream` response and produces the result. The
+ *   timeout and `signal` stay in force until it settles.
  */
 
 export class HttpClient {
@@ -171,6 +174,21 @@ export class HttpClient {
         if (!willRetry) throw lastError;
         await sleep(backoffMs(attempt));
         continue;
+      }
+
+      if (options.onStream && response.ok && response.headers.get('Content-Type')?.startsWith('text/event-stream')) {
+        try {
+          return await options.onStream(response.body);
+        } catch (err) {
+          if (err instanceof TripoError) throw err;
+          let message = `The event stream was interrupted: ${err?.message ?? err}`;
+          if (options.signal?.aborted) message = 'Request cancelled by caller';
+          else if (controller.signal.aborted) message = `Request timed out after ${timeoutMs}ms`;
+          throw new TripoRequestError(`${message}. ${INDETERMINATE_HINT}`, { cause: err, indeterminate: true });
+        } finally {
+          clearTimeout(timer);
+          options.signal?.removeEventListener('abort', abortForward);
+        }
       }
 
       clearTimeout(timer);
