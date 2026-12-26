@@ -422,3 +422,18 @@ export const SegmentMaskReplyType = Object.freeze({
    */
   LIMIT_REACHED: 'limit_reached',
 });
+
+/** `code` values of a `TripoChatError`. */
+export const ChatErrorCode = Object.freeze({
+  MODEL_NOT_FOUND: 'model_not_found',
+  /**
+   * The balance does not cover the credits reserved for the request. Lowering
+   * `max_completion_tokens` reserves less.
+   */
+  INSUFFICIENT_QUOTA: 'insufficient_quota',
+  RATE_LIMIT: 'rate_limit_exceeded',
+  CONTENT_POLICY: 'content_policy_violation',
+  /** The model provider failed; the request is refunded in full. */
+  UPSTREAM: 'upstream_error',
+  UPSTREAM_TIMEOUT: 'upstream_timeout',
+});

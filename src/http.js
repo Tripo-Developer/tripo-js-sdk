@@ -12,7 +12,7 @@
  *     raise `TripoAPIError` / `TripoRequestError` as appropriate.
  */
 
-import { TripoAPIError, TripoError, TripoRequestError } from './errors.js';
+import { TripoAPIError, TripoChatError, TripoError, TripoRequestError } from './errors.js';
 
 /**
  * Retry safety classification.
@@ -77,6 +77,9 @@ const INDETERMINATE_HINT =
  * @property {(body: ReadableStream<Uint8Array>) => Promise<any>} [onStream]
  *   Consumes a `text/event-stream` response and produces the result. The
  *   timeout and `signal` stay in force until it settles.
+ * @property {(headers: Headers) => void} [onHeaders]  Receives the headers of every response.
+ * @property {boolean} [openAI]            Expects errors in the OpenAI format and
+ *   throws them as `TripoChatError`.
  */
 
 export class HttpClient {
@@ -176,6 +179,7 @@ export class HttpClient {
         continue;
       }
 
+      options.onHeaders?.(response.headers);
       if (options.onStream && response.ok && response.headers.get('Content-Type')?.startsWith('text/event-stream')) {
         try {
           return await options.onStream(response.body);
@@ -199,7 +203,10 @@ export class HttpClient {
       if (!response.ok) {
         const parsed = await safeReadJson(response);
         const safety = classifyStatus(response.status);
-        if (canRetry(safety, idempotent) && attempt < totalAttempts) {
+        const chatError = options.openAI ? toChatError(parsed, response.status, response.headers.get('X-Request-Id')) : undefined;
+        // Waiting does not refill an empty balance.
+        const hopeless = chatError?.code === 'insufficient_quota';
+        if (canRetry(safety, idempotent) && attempt < totalAttempts && !hopeless) {
           lastError = new TripoRequestError(
             `HTTP ${response.status} ${response.statusText}`,
             { status: response.status, statusText: response.statusText, body: parsed }
@@ -207,6 +214,7 @@ export class HttpClient {
           await sleep(backoffMs(attempt, response.headers.get('Retry-After')));
           continue;
         }
+        if (chatError) throw chatError;
         if (safety === 'unknown' && !idempotent) {
           throw new TripoRequestError(
             `HTTP ${response.status} ${response.statusText}. ${INDETERMINATE_HINT}`,
@@ -303,6 +311,18 @@ export class HttpClient {
     }
     return url.toString();
   }
+}
+
+/**
+ * @param {any} payload
+ * @param {number} status
+ * @param {string | null} [requestId]
+ * @returns {TripoChatError | undefined} Undefined if `payload` is not an OpenAI error object.
+ */
+export function toChatError(payload, status, requestId) {
+  const error = payload?.error;
+  if (!error || typeof error !== 'object') return undefined;
+  return new TripoChatError({ ...error, status, requestId: requestId ?? undefined });
 }
 
 function ensureLeadingSlash(p) {

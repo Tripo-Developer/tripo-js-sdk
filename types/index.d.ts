@@ -536,6 +536,132 @@ export interface UsageHistoryPage {
   next_cursor: string | null;
 }
 
+/** `code` values of a `TripoChatError`. */
+export const ChatErrorCode: {
+  readonly MODEL_NOT_FOUND: 'model_not_found';
+  /** The balance does not cover the credits reserved; a lower `max_completion_tokens` reserves less. */
+  readonly INSUFFICIENT_QUOTA: 'insufficient_quota';
+  readonly RATE_LIMIT: 'rate_limit_exceeded';
+  readonly CONTENT_POLICY: 'content_policy_violation';
+  /** The model provider failed; the request is refunded in full. */
+  readonly UPSTREAM: 'upstream_error';
+  readonly UPSTREAM_TIMEOUT: 'upstream_timeout';
+};
+
+/** One entry of `listChatModels`. */
+export interface ChatModel {
+  id: string;
+  created: number;
+  /** The vendor, such as `'openai'` or `'anthropic'`. */
+  owned_by: string;
+  [key: string]: any;
+}
+
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  /** `url` is a public URL or a `data:image/...;base64,` URI, not a file_token. */
+  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } }
+  /** `file_data` has the form `data:application/pdf;base64,...`. Not every model reads files. */
+  | { type: 'file'; file: { file_data: string; filename?: string } };
+
+export interface ChatToolCall {
+  id: string;
+  type: 'function';
+  /** `arguments` is JSON text written by the model; it may be invalid. */
+  function: { name: string; arguments: string };
+}
+
+/** The assistant's message of a `ChatCompletion`; append it as it is to continue. */
+export interface ChatAssistantMessage {
+  role: 'assistant';
+  content: string | null;
+  /** The reasoning some models return next to the reply. */
+  reasoning_content?: string;
+  tool_calls?: ChatToolCall[];
+  [key: string]: any;
+}
+
+export type ChatMessage =
+  | { role: 'system'; content: string | ChatContentPart[] }
+  | { role: 'user'; content: string | ChatContentPart[] }
+  | { role: 'tool'; tool_call_id: string; content: string | ChatContentPart[] }
+  | ChatAssistantMessage;
+
+export interface ChatCompletionParams {
+  /** An ID from `listChatModels`. */
+  model: string;
+  messages: ChatMessage[];
+  /**
+   * Limits the output, reasoning included. The server defaults to 4096 and
+   * reserves the credits for all of it up front.
+   */
+  max_completion_tokens?: number;
+  /** Such as `'low'`, `'medium'` or `'high'`; only affects reasoning models. */
+  reasoning_effort?: string;
+  tools?: Array<{ type: 'function'; function: { name: string; description?: string; parameters?: object } }>;
+  tool_choice?: 'auto' | 'none' | 'required' | { type: 'function'; function: { name: string } };
+  /** For example `{ type: 'json_object' }`. */
+  response_format?: { type: string; [key: string]: any };
+  temperature?: number;
+  top_p?: number;
+  presence_penalty?: number;
+  frequency_penalty?: number;
+  stop?: string | string[];
+  seed?: number;
+  logit_bias?: Record<string, number>;
+  user?: string;
+  [key: string]: any;
+}
+
+/** The tokens that are billed. */
+export interface ChatUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number; [key: string]: any };
+  completion_tokens_details?: { reasoning_tokens?: number; [key: string]: any };
+}
+
+export interface ChatCompletion {
+  /** Assigned by the model provider. */
+  id: string;
+  /** The Tripo3D task, which `getTask` and the usage records know. */
+  task_id?: string;
+  created: number;
+  model: string;
+  /** Always one choice. */
+  choices: Array<{
+    index: number;
+    message: ChatAssistantMessage;
+    /** `'stop'`, `'length'`, `'tool_calls'` or `'content_filter'`. */
+    finish_reason: string | null;
+    [key: string]: any;
+  }>;
+  usage: ChatUsage;
+  [key: string]: any;
+}
+
+/** One event of a streamed reply. */
+export interface ChatChunk {
+  id: string;
+  created: number;
+  model: string;
+  /** Empty in the last chunk, which carries `usage`. */
+  choices: Array<{
+    index: number;
+    delta: {
+      role?: string;
+      content?: string | null;
+      reasoning_content?: string | null;
+      tool_calls?: Array<{ index: number; id?: string; function?: { name?: string; arguments?: string } }>;
+      [key: string]: any;
+    };
+    finish_reason?: string | null;
+  }>;
+  usage?: ChatUsage | null;
+  [key: string]: any;
+}
+
 /** A conversation that produces segmentation masks. */
 export interface SegmentMaskSession {
   /**
@@ -617,6 +743,18 @@ export class TripoAPIError extends TripoError {
   suggestion?: string;
   status?: number;
   /** Identifies the failed request; quote it when contacting Tripo3D support. */
+  requestId?: string;
+}
+
+/** An error reported by the chat endpoints. */
+export class TripoChatError extends TripoError {
+  /** See `ChatErrorCode`. Some errors carry only a `type`. */
+  code?: string;
+  type?: string;
+  /** The rejected request field, if any. */
+  param?: string;
+  /** 200 when the model failed after streaming had started. */
+  status?: number;
   requestId?: string;
 }
 
@@ -1147,6 +1285,16 @@ export class TripoClient {
    * Open a conversation that produces a segmentation mask. The server reserves
    * 200 credits until the session ends, so always finish it.
    */
+  /** The models that `createChatCompletion` accepts. */
+  listChatModels(): Promise<ChatModel[]>;
+  /** The server gives up after 60 seconds; use `streamChatCompletion` for long replies. */
+  createChatCompletion(params: ChatCompletionParams, options?: { signal?: AbortSignal }): Promise<ChatCompletion>;
+  /** Passes every chunk to `onChunk` and resolves with the assembled completion. */
+  streamChatCompletion(
+    params: ChatCompletionParams,
+    options?: { onChunk?: (chunk: ChatChunk) => void; signal?: AbortSignal }
+  ): Promise<ChatCompletion>;
+
   createSegmentMaskSession(params: SegmentMaskSessionParams): Promise<SegmentMaskSession>;
   getSegmentMaskSession(sessionId: string): Promise<SegmentMaskSession>;
   /**

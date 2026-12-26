@@ -20,6 +20,7 @@ import {
   TERMINAL_STATUSES,
 } from './constants.js';
 import { TripoError, TripoRequestError, TripoTaskError, TripoTimeoutError } from './errors.js';
+import { readChatStream } from './chat.js';
 import { readSegmentMaskStream } from './segment-mask.js';
 import { compact, sleep, toFileDescriptor, toViewList } from './utils.js';
 
@@ -40,6 +41,14 @@ export const IDENTITY_TRANSFORM = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
  * segmentation mask can take over three minutes.
  */
 const SEGMENT_MASK_TIMEOUT_MS = 300_000;
+
+/**
+ * The server ends a plain chat request after 60 seconds and a streamed one
+ * after 300. A shorter client timeout is raised past that, so that the
+ * server's own answer arrives.
+ */
+const CHAT_TIMEOUT_MS = 90_000;
+const CHAT_STREAM_TIMEOUT_MS = 330_000;
 
 export class TripoClient {
   /**
@@ -894,6 +903,73 @@ export class TripoClient {
     return task_id;
   }
 
+  // ────────────────────────────────── Chat ──────────────────────────────────
+
+  /**
+   * GET /v3/openai/models — the models that `createChatCompletion` accepts.
+   * @returns {Promise<Array<{ id: string, created: number, owned_by: string }>>}
+   */
+  async listChatModels() {
+    return this.http.request('/openai/models', { openAI: true });
+  }
+
+  /**
+   * POST /v3/openai/chat/completions — chat with a language model and get the
+   * whole reply at once. The server gives up after 60 seconds; use
+   * `streamChatCompletion` for long replies.
+   *
+   * It is billed by tokens, and the credits for `max_completion_tokens`
+   * (server default 4096) are reserved up front. Failures are thrown as
+   * `TripoChatError`.
+   *
+   * @param {{ model: string, messages: any[], max_completion_tokens?: number, [k: string]: any }} params
+   *   The OpenAI Chat Completions parameters. The server rejects fields it
+   *   does not know, including `metadata` and `external_task_id`.
+   * @param {{ signal?: AbortSignal }} [options]
+   * @returns {Promise<any>} The completion, plus the `task_id` of the Tripo3D task.
+   */
+  async createChatCompletion(params, options = {}) {
+    checkChatParams('createChatCompletion', params);
+    const { stream, stream_options, ...json } = params;
+    return this.#chat({ json, timeoutMs: CHAT_TIMEOUT_MS, signal: options.signal });
+  }
+
+  /**
+   * `createChatCompletion` with a streamed reply of up to 300 seconds.
+   * Resolves with the assembled completion, including tool calls and usage.
+   *
+   * @param {{ model: string, messages: any[], max_completion_tokens?: number, [k: string]: any }} params
+   * @param {{ onChunk?: (chunk: any) => void, signal?: AbortSignal }} [options]
+   *   `onChunk` receives every chunk; its text is
+   *   `chunk.choices[0]?.delta.content`. The last chunk has no choices.
+   *   Aborting stops the stream, but what was generated is still billed.
+   * @returns {Promise<any>}
+   */
+  async streamChatCompletion(params, options = {}) {
+    checkChatParams('streamChatCompletion', params);
+    return this.#chat({
+      json: { ...params, stream: true, stream_options: { include_usage: true } },
+      timeoutMs: CHAT_STREAM_TIMEOUT_MS,
+      signal: options.signal,
+      onStream: (body) => readChatStream(body, options.onChunk),
+    });
+  }
+
+  async #chat(options) {
+    let taskId;
+    const completion = await this.http.request('/openai/chat/completions', {
+      ...options,
+      method: 'POST',
+      openAI: true,
+      json: compact(options.json),
+      timeoutMs: Math.max(this.http.timeoutMs, options.timeoutMs),
+      onHeaders: (headers) => {
+        taskId = headers.get('X-Tripo-Task-Id') ?? undefined;
+      },
+    });
+    return { ...completion, task_id: taskId };
+  }
+
   // ──────────────────────── Segment mask sessions ───────────────────────────
 
   /**
@@ -1100,6 +1176,13 @@ export class TripoClient {
   async #createTask(path, params) {
     const payload = compact(params ?? {});
     return this.http.request(path, { method: 'POST', json: payload });
+  }
+}
+
+function checkChatParams(method, params) {
+  if (!params?.model) throw new TypeError(`${method}: \`model\` is required (see listChatModels).`);
+  if (!Array.isArray(params.messages) || params.messages.length === 0) {
+    throw new TypeError(`${method}: \`messages\` must be a non-empty array.`);
   }
 }
 

@@ -125,6 +125,14 @@ new TripoClient({
 | `rigModel(params)` | `POST /animations/rig` | 自动绑骨（未设置 `model` 时发送 `RigModel.V3_0`） |
 | `retargetAnimation(params)` | `POST /animations/retarget` | 应用预设动画 |
 
+### 对话
+
+| 方法 | 端点 | 说明 |
+| --- | --- | --- |
+| `createChatCompletion(params, opts?)` | `POST /openai/chat/completions` | 与大语言模型对话；见[与大语言模型对话](#与大语言模型对话) |
+| `streamChatCompletion(params, opts?)` | `POST /openai/chat/completions` | 同上，流式输出，最后返回拼好的完整回复 |
+| `listChatModels()` | `GET /openai/models` | 列出可用的大语言模型 |
+
 ### 工具
 
 | 方法 | 端点 | 说明 |
@@ -314,7 +322,7 @@ console.log('带动画的 GLB URLs：', anim.output.model_urls);
 
 ```js
 import {
-  TripoAPIError, TripoTaskError, TripoTimeoutError, TripoRequestError,
+  TripoAPIError, TripoChatError, TripoTaskError, TripoTimeoutError, TripoRequestError,
 } from '@vastai/tripo-sdk';
 
 try {
@@ -325,6 +333,9 @@ try {
   if (err instanceof TripoAPIError) {
     // 业务层错误：code、message、suggestion 与后端一致；联系技术支持时请附上 requestId
     console.error(`API 错误 ${err.code}：${err.message} — ${err.suggestion}（request_id=${err.requestId}）`);
+  } else if (err instanceof TripoChatError) {
+    // 只有对话方法会抛出
+    console.error(`对话错误 ${err.code}：${err.message}`);
   } else if (err instanceof TripoTaskError) {
     // 任务进入 failed / cancelled / banned 等终态
     console.error(`任务 ${err.task.task_id} 失败：`, err.errorMessage);
@@ -403,6 +414,61 @@ app.post('/tripo', express.raw({ type: 'application/json' }), (req, res) => {
 ```
 
 `verifyWebhook` 还会拒绝时间戳与当前时间相差超过 5 分钟的推送，以防重放。推送失败会重试，所以请用 `Tripo-Webhook-Delivery` 请求头（`WebhookHeader.DELIVERY`）去重。
+
+## 与大语言模型对话
+
+`createChatCompletion` 和 `streamChatCompletion` 通过 Tripo 的 OpenAI 兼容接口调用 OpenAI、Anthropic、Google 等厂商的大语言模型，用同一份积分付费。可用模型用 `listChatModels` 查询。
+
+```js
+const messages = [
+  { role: 'system', content: '你为 3D 生成器写提示词。' },
+  { role: 'user', content: '写一条宝箱的提示词。' },
+];
+const reply = await client.streamChatCompletion(
+  { model: 'gpt-4.1-mini', messages, max_completion_tokens: 512 }, // any ID from listChatModels
+  { onChunk: (chunk) => process.stdout.write(chunk.choices[0]?.delta.content ?? '') }
+);
+console.log(`\n${reply.usage.total_tokens} tokens, task ${reply.task_id}`);
+
+// 继续对话时，把回复和下一个问题追加进去。
+messages.push(reply.choices[0].message, { role: 'user', content: '改成低多边形风格。' });
+```
+
+消息里可以带图片，模型也可以调用你的函数：
+
+```js
+const messages = [{
+  role: 'user',
+  content: [
+    { type: 'text', text: '照这张图生成一把椅子。' },
+    { type: 'image_url', image_url: { url: 'https://example.com/chair.png' } },
+  ],
+}];
+const tools = [{
+  type: 'function',
+  function: {
+    name: 'generate_model',
+    description: 'Generate a 3D model from a text prompt',
+    parameters: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+  },
+}];
+const reply = await client.createChatCompletion({ model: 'gpt-4.1-mini', messages, tools });
+const { message } = reply.choices[0];
+messages.push(message);
+for (const call of message.tool_calls ?? []) {
+  const result = await runTool(call.function.name, call.function.arguments); // arguments 是 JSON 文本，可能不合法
+  messages.push({ role: 'tool', tool_call_id: call.id, content: result });
+}
+const answer = await client.createChatCompletion({ model: 'gpt-4.1-mini', messages, tools });
+```
+
+- **计费**：按 token 计费，推理 token 也算。请求开始时会按 `max_completion_tokens`（未设置时为 4096）预扣积分，用不完的部分会退回。所以余额较低时，实际花费很少的请求也可能被拒绝，调小这个值可以减少预扣。但设得太小，推理模型可能还没输出文字就用完了额度。
+- **时限**：`createChatCompletion` 最长 60 秒，`streamChatCompletion` 最长 300 秒，长回复请用流式。提前中断流式请求，已生成的部分仍会计费。
+- **图片和文件**：只能放在 user 消息里。`image_url` 接受公网 URL 或 `data:` URI，`file` 片段 只接受 `data:` URI，都不支持 `file_token`。请求体最大 4 MiB。
+- **标签**：不支持 `metadata` 和 `external_task_id`。可以用返回的 `task_id` 在用量记录里找到这次调用。
+- **错误**：类型是 `TripoChatError`，其中的 `code` 是字符串。
+
+也可以把任意 OpenAI 客户端指向 `<base URL>/openai`，用你的 Tripo API Key 调用。
 
 ## OpenAI 兼容的图像接口
 
@@ -548,6 +614,7 @@ src/
   index.js         # 公共导出
   client.js        # TripoClient —— 所有 API 方法
   http.js          # fetch 封装（重试 + envelope 解析）
+  chat.js          # 对话的事件流解析
   segment-mask.js  # 分割会话的事件流解析
   errors.js        # 错误层级
   constants.js     # 枚举（TaskStatus、Animation……）

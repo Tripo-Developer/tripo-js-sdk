@@ -132,6 +132,14 @@ Every generation method returns a `task_id` (`string`). Use `waitForTask()`
 | `rigModel(params)` | `POST /animations/rig` | Attach a skeleton (sends `RigModel.V3_0` when `model` is unset) |
 | `retargetAnimation(params)` | `POST /animations/retarget` | Apply preset animations |
 
+### Chat
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `createChatCompletion(params, opts?)` | `POST /openai/chat/completions` | Chat with a language model; see [Chat with language models](#chat-with-language-models) |
+| `streamChatCompletion(params, opts?)` | `POST /openai/chat/completions` | Same, streamed; returns the assembled reply |
+| `listChatModels()` | `GET /openai/models` | List the language models available |
+
 ### Utility
 
 | Method | Endpoint | Description |
@@ -318,7 +326,7 @@ console.log('Animated GLB URLs:', anim.output.model_urls);
 
 ```js
 import {
-  TripoAPIError, TripoTaskError, TripoTimeoutError, TripoRequestError,
+  TripoAPIError, TripoChatError, TripoTaskError, TripoTimeoutError, TripoRequestError,
 } from '@vastai/tripo-sdk';
 
 try {
@@ -328,6 +336,8 @@ try {
 } catch (err) {
   if (err instanceof TripoAPIError) {
     console.error(`API error ${err.code}: ${err.message} — ${err.suggestion} (request_id=${err.requestId})`);
+  } else if (err instanceof TripoChatError) { // only from the chat methods
+    console.error(`Chat error ${err.code}: ${err.message}`);
   } else if (err instanceof TripoTaskError) {
     console.error(`Task ${err.task.task_id} failed:`, err.errorMessage);
   } else if (err instanceof TripoTimeoutError) {
@@ -407,6 +417,61 @@ app.post('/tripo', express.raw({ type: 'application/json' }), (req, res) => {
 `verifyWebhook` also rejects deliveries whose timestamp is more than 5 minutes
 from now, to stop replays. Failed deliveries are retried, so use the
 `Tripo-Webhook-Delivery` header (`WebhookHeader.DELIVERY`) to drop duplicates.
+
+## Chat with language models
+
+`createChatCompletion` and `streamChatCompletion` talk to language models from OpenAI, Anthropic, Google and others through Tripo's OpenAI-compatible endpoint, paid with the same credits. `listChatModels` lists the models available.
+
+```js
+const messages = [
+  { role: 'system', content: 'You write prompts for a 3D generator.' },
+  { role: 'user', content: 'A prompt for a treasure chest, please.' },
+];
+const reply = await client.streamChatCompletion(
+  { model: 'gpt-4.1-mini', messages, max_completion_tokens: 512 }, // any ID from listChatModels
+  { onChunk: (chunk) => process.stdout.write(chunk.choices[0]?.delta.content ?? '') }
+);
+console.log(`\n${reply.usage.total_tokens} tokens, task ${reply.task_id}`);
+
+// To continue, append the reply and the next question.
+messages.push(reply.choices[0].message, { role: 'user', content: 'Make it low-poly.' });
+```
+
+Messages can carry images, and the model can call your functions:
+
+```js
+const messages = [{
+  role: 'user',
+  content: [
+    { type: 'text', text: 'Generate a chair like this one.' },
+    { type: 'image_url', image_url: { url: 'https://example.com/chair.png' } },
+  ],
+}];
+const tools = [{
+  type: 'function',
+  function: {
+    name: 'generate_model',
+    description: 'Generate a 3D model from a text prompt',
+    parameters: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+  },
+}];
+const reply = await client.createChatCompletion({ model: 'gpt-4.1-mini', messages, tools });
+const { message } = reply.choices[0];
+messages.push(message);
+for (const call of message.tool_calls ?? []) {
+  const result = await runTool(call.function.name, call.function.arguments); // arguments is JSON text and may be invalid
+  messages.push({ role: 'tool', tool_call_id: call.id, content: result });
+}
+const answer = await client.createChatCompletion({ model: 'gpt-4.1-mini', messages, tools });
+```
+
+- **Billing** is by tokens, reasoning tokens included. The credits for `max_completion_tokens` (4096 if unset) are reserved up front and the unused part is released, so a low balance can reject a request that would have cost little; a smaller limit reserves less. Set too low, a reasoning model may use it up before writing any text.
+- **Time limits**: the server ends `createChatCompletion` after 60 seconds and `streamChatCompletion` after 300, so stream long replies. Stopping a stream early doesn't cancel the charge for what was generated.
+- **Images and files** go in user messages only. `image_url` takes a public URL or a `data:` URI, a `file` part a `data:` URI; `file_token`s don't work here. A request can be up to 4 MiB.
+- **Labels** (`metadata`, `external_task_id`) are not supported. Use the reply's `task_id` to find the call in your usage records.
+- **Errors** are `TripoChatError`, whose `code` is a string.
+
+You can also point any OpenAI client at `<base URL>/openai` with your Tripo API key.
 
 ## OpenAI-compatible image API
 
@@ -534,6 +599,7 @@ src/
   index.js         # public exports
   client.js        # TripoClient — all API methods
   http.js          # fetch wrapper with retry + envelope parsing
+  chat.js          # event-stream parsing for chat
   segment-mask.js  # event-stream parsing for mask sessions
   errors.js        # error hierarchy
   constants.js     # enums (TaskStatus, Animation, …)
