@@ -56,6 +56,8 @@ test('listTasks returns tasks keyed by task_id plus missed', async () => {
 test('listTasks defaults missing fields and enforces the ID limit', async () => {
   const { client, bodies } = recordingClient({ code: 0, data: {} });
   assert.deepEqual(await client.listTasks(['x']), { tasks: {}, missed: [] });
+  const found = recordingClient({ code: 0, data: { tasks: {}, missed: null } });
+  assert.deepEqual((await found.client.listTasks(['x'])).missed, []);
   await assert.rejects(client.listTasks(new Array(MAX_LIST_TASKS + 1).fill('x')), RangeError);
   await assert.rejects(client.listTasks([]), TypeError);
   assert.equal(bodies.length, 1);

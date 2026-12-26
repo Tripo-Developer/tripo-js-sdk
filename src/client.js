@@ -12,7 +12,7 @@
 
 import { HttpClient } from './http.js';
 import { DEFAULT_BASE_URL, ModelVersion, RigModel, TaskStatus, TERMINAL_STATUSES } from './constants.js';
-import { TripoRequestError, TripoTaskError, TripoTimeoutError } from './errors.js';
+import { TripoError, TripoRequestError, TripoTaskError, TripoTimeoutError } from './errors.js';
 import { compact, sleep, toFileDescriptor, toViewList } from './utils.js';
 
 /** The most task IDs `POST /v3/tasks/list` accepts per call. */
@@ -404,11 +404,12 @@ export class TripoClient {
    * `.splat` file.
    *
    * @param {{ input: string, model_seed?: number, [k: string]: any }} params
-   *   `input` is a file_token or URL of a PNG, JPEG or WebP image.
+   *   `input` is a file_token or URL of a PNG, JPEG or WebP image, or the
+   *   task_id of an earlier image generation task.
    * @returns {Promise<string>} task_id
    */
   async imageToSplat(params) {
-    if (!params?.input) throw new TypeError('imageToSplat: `input` (file_token or URL) is required.');
+    if (!params?.input) throw new TypeError('imageToSplat: `input` is required (url, file_token, or task_id).');
     const { task_id } = await this.#createTask('/generation/image-to-splat', params);
     return task_id;
   }
@@ -452,7 +453,8 @@ export class TripoClient {
    * Pass one reference image as `input`, or several as `inputs` and refer
    * to them from the prompt as `image[1]`, `image[2]` and so on. The
    * ceiling depends on the model: 4 for seedream, 10 for banana, 16 for
-   * chat_image.
+   * chat_image. `inputs` takes URLs and file_tokens only; a task_id must go
+   * in `input`.
    *
    * Note that `seedream_v5` is the only seedream model this endpoint
    * accepts — `seedream_v4` is text-to-image only.
@@ -513,8 +515,7 @@ export class TripoClient {
    * previously generated multiview set.
    *
    * `input` must be the task_id of an earlier successful `imageToMultiview`
-   * or `editMultiview` task. The API documents file_token and URL inputs
-   * too, but the service currently rejects anything that is not a task_id.
+   * task; nothing else is accepted.
    *
    * @param {{
    *   input: string,
@@ -527,7 +528,7 @@ export class TripoClient {
     const { input, original_task_id, prompts, ...rest } = params;
     const descriptor = input ?? original_task_id;
     if (!descriptor) {
-      throw new TypeError('editMultiview: `input` is required (the task_id of a multiview task).');
+      throw new TypeError('editMultiview: `input` is required (the task_id of an imageToMultiview task).');
     }
     if (!prompts?.length || prompts.length > 4) {
       throw new RangeError('editMultiview: `prompts` must contain 1 to 4 items.');
@@ -633,10 +634,9 @@ export class TripoClient {
   /**
    * POST /v3/mesh/segment — semantic segmentation of a mesh.
    *
-   * `segmentation_granularity`, `split_by_connectivity` (server default
-   * `true`) and `ref_image` only take effect with `SegmentModel.V2`; when
-   * `ref_image` (a file_token or URL, such as a segmentation mask) is set
-   * the other two are ignored.
+   * When `ref_image` (a file_token or URL, such as a segmentation mask) is
+   * set, `segmentation_granularity` and `split_by_connectivity` (server
+   * default `true`) are ignored.
    *
    * @param {{
    *   input: string,
@@ -667,7 +667,7 @@ export class TripoClient {
    *   transform?: number[],
    *   [k: string]: any,
    * }} params
-   *   `input` is a file_token or URL: a PNG, JPEG or WebP image for
+   *   `input` is a file_token, URL or task_id: a PNG, JPEG or WebP image for
    *   `SegType.IMAGE`, or a GLB model for `SegType.MODEL`. `hint` names the
    *   parts to look for. `transform` is the column-major 4×4 matrix (16
    *   numbers) to apply to the model; it is required for `SegType.MODEL`,
@@ -859,14 +859,23 @@ export class TripoClient {
 
   /**
    * Download the primary model URL of a completed task to a Buffer/Blob.
-   * Returns `null` when the task has no model output.
+   * Returns `null` when the task has no model output, and throws a
+   * `TripoError` when its files have expired: the server deletes them about
+   * 7 days after creation, while the task itself still reports `success`.
    *
    * @param {import('./types.js').Task} task
    * @returns {Promise<{ url: string, contentType: string | null, data: ArrayBuffer } | null>}
    */
   async downloadModel(task) {
     const url = extractModelUrl(task);
-    if (!url) return null;
+    if (!url) {
+      if (task?.files_expired === true) {
+        throw new TripoError(
+          `downloadModel: the output files of task ${task.task_id} have expired and were deleted by the server.`
+        );
+      }
+      return null;
+    }
     const res = await this.http.external(url, { timeoutMs: this.http.timeoutMs, retries: 1 });
     if (!res.ok) {
       const body = await res.text().catch(() => '');

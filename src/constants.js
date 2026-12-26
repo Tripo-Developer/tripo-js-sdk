@@ -92,11 +92,13 @@ export const RigModel = Object.freeze({
 /**
  * Texture models, selectable via `texture_version` on the 3D generation
  * endpoints and via `model` on `POST /v3/models/texture`.
- * `TextureQuality.FAST` and `delight` require `V3_5`.
+ * The server defaults to `V3_5`.
  */
 export const TextureVersion = Object.freeze({
   V3_5: 'v3.5-20260815',
+  /** Still accepted, but the server runs it as `V3_5`. */
   V3_0: 'v3.0-20250812',
+  /** @deprecated Retired by Tripo3D on 2026-12-01; requests fail with code 2015. */
   V2_5: 'v2.5-20250123',
 });
 
@@ -113,10 +115,10 @@ export const DecimateModel = Object.freeze({
 
 /**
  * `model` values accepted by `POST /v3/mesh/segment`. The server defaults
- * to `V1`; `segmentation_granularity`, `split_by_connectivity` and
- * `ref_image` require `V2` (beta).
+ * to `V2`.
  */
 export const SegmentModel = Object.freeze({
+  /** @deprecated Retired by Tripo3D on 2026-12-01; requests fail with code 2015. */
   V1: 'v1.0-20250506',
   V2: 'v2.0-20260430',
 });
@@ -174,12 +176,13 @@ export const FbxPreset = Object.freeze({
 export const ModelVersion = Object.freeze({
   H3_1: 'v3.1-20260211',
   H3_0: 'v3.0-20250812',
+  /** @deprecated Retired by Tripo3D on 2026-12-01; requests fail with code 2015. */
   H2_5: 'v2.5-20250123',
   P1: 'P1-20260311',
   /**
-   * Next-generation P series. The only model that accepts `quad`, and
-   * unlike P1 it supports face limits up to 50,000 triangles (25,000 with
-   * `quad`). Preview.
+   * Next-generation P series. The only P-series model that accepts `quad`,
+   * and unlike P1 it supports face limits up to 50,000 triangles (25,000
+   * with `quad`).
    */
   P2: 'P2-20260801',
 });
@@ -188,9 +191,8 @@ export const ModelVersion = Object.freeze({
  * `model` values accepted by `POST /v3/generation/text-to-image` and
  * `POST /v3/generation/image-to-image`.
  *
- * `chat_image_1` and `chat_image_1.5` are omitted deliberately — they
- * retire on 2026-10-23 and 2026-12-01 respectively. Pass them as a raw
- * string during migration if you still need them.
+ * `chat_image_1` and `chat_image_1.5` are omitted: they were retired on
+ * 2026-10-23 and 2026-12-01.
  */
 export const ImageModel = Object.freeze({
   /** The text-to-image default; image-to-image rejects it. */
@@ -294,9 +296,8 @@ export const ExportOrientation = Object.freeze({
 });
 
 /**
- * `texture_quality` levels for 3D generation and re-texturing. `FAST`
- * requires `TextureVersion.V3_5`; other texture models reject it with code
- * 1004 rather than falling back.
+ * `texture_quality` levels for 3D generation and re-texturing. `FAST` runs
+ * on `TextureVersion.V3_5`.
  */
 export const TextureQuality = Object.freeze({
   FAST: 'fast',
@@ -306,8 +307,7 @@ export const TextureQuality = Object.freeze({
 });
 
 /**
- * `geometry_quality` levels for 3D generation. Only effective for model
- * versions >= `ModelVersion.H3_0`; do not send it with `ModelVersion.H2_5`.
+ * `geometry_quality` levels for 3D generation. Only the H series accepts it.
  */
 export const GeometryQuality = Object.freeze({
   STANDARD: 'standard',

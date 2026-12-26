@@ -179,6 +179,14 @@ test('downloadModel does not send the API key to the download host', async () =>
   assert.equal(calls[0].headers.get('Authorization'), null);
 });
 
+test('downloadModel reports expired files', async () => {
+  const { fn, calls } = makeFetch({});
+  const task = { task_id: 't1', type: 'text_to_model', status: 'success' };
+  assert.equal(await client(fn).downloadModel(task), null);
+  await assert.rejects(client(fn).downloadModel({ ...task, files_expired: true }), /t1 have expired/);
+  assert.equal(calls.length, 0);
+});
+
 test('downloadModel retries once on a 5xx', async () => {
   let attempts = 0;
   const { fn } = makeFetch({

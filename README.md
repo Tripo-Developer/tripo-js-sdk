@@ -66,8 +66,7 @@ console.log('Model URL:', task.output.model_url);
 console.log('Preview:',  task.output.rendered_image_url);
 ```
 
-> ⚠️ Model URLs expire ~5 minutes after task completion — download them right
-> away. See `client.downloadModel(task)` for a helper that fetches the primary
+> ⚠️ Download links are short-lived; query the task again for a fresh one. The files themselves are deleted about 7 days after creation (see `files_expire_at`), so keep your own copy. See `client.downloadModel(task)` for a helper that fetches the primary
 > model into an `ArrayBuffer`.
 
 ---
@@ -400,11 +399,10 @@ OutputFormat.FBX           // 'FBX'
 
 | Constant | Value | Notes |
 | --- | --- | --- |
-| `ModelVersion.H3_1` | `v3.1-20260211` | Latest, best quality. `textToModel`, `imageToModel` and `multiviewToModel` send it when `model` is unset |
+| `ModelVersion.H3_1` | `v3.1-20260211` | High precision; also outputs quads and smart low-poly. `textToModel`, `imageToModel` and `multiviewToModel` send it when `model` is unset |
 | `ModelVersion.H3_0` | `v3.0-20250812` | Stable, advanced features |
-| `ModelVersion.H2_5` | `v2.5-20250123` | Legacy; does not accept `geometry_quality` |
 | `ModelVersion.P1` | `P1-20260311` | Low-poly, clean topology |
-| `ModelVersion.P2` | `P2-20260801` | Next-gen P series, quad output. Preview |
+| `ModelVersion.P2` | `P2-20260801` | Next-gen P series, native quad output |
 
 `quad` is accepted only by `ModelVersion.P2` within the P series — sending it with `ModelVersion.P1` returns a `400`. P1 also rejects `smart_low_poly`, `generate_parts`, and `geometry_quality`. Enabling `quad` also forces the output format to **FBX** instead of GLB, so derive the file extension from `model_url` rather than assuming `.glb` — use `modelFilename(downloaded, name)` for that.
 
@@ -412,10 +410,10 @@ OutputFormat.FBX           // 'FBX'
 
 | Constant | Used by | Notes |
 | --- | --- | --- |
-| `TextureVersion.V3_5` / `V3_0` / `V2_5` | `texture_version` on the generation endpoints, `model` on `textureModel` | `TextureQuality.FAST` and `delight` require `V3_5` |
+| `TextureVersion.V3_5` / `V3_0` | `texture_version` on the generation endpoints, `model` on `textureModel` | Server default V3.5; V3.0 now runs as V3.5 |
 | `RigModel.V1_0` / `V2_5` / `V3_0` | `rigModel` | `rigModel` sends `V3_0` when `model` is unset. Only V3.0 accepts `RigType.OTHERS` and the `actorcore` / `unity` / `unreal` / `vrm` specs |
 | `DecimateModel.V1_0` / `V2_0` / `V3_0` | `decimateMesh` | Server default V2.0; `smart_uv` requires V3.0 |
-| `SegmentModel.V1` / `V2` | `segmentMesh` | `segmentation_granularity`, `split_by_connectivity` and `ref_image` require V2 (beta) |
+| `SegmentModel.V2` | `segmentMesh` | Server default |
 | `CompletionMode.AI_COMPLETION` / `QUICK_CAP` | `completeMesh` | AI completion (default) or a fast cap of open boundaries |
 | `FbxPreset.BLENDER` / `MAX_3DS` / `MIXAMO` / `BAKE_SCALE` | `convertModel` | FBX compatibility profile |
 
@@ -447,7 +445,7 @@ Used by `textToImage` and `imageToImage`.
 
 A few parameters are model-specific: `quality` is accepted only by `chat_image_2` and the 2.5 models (other models reject the request), `background` only by the 2.5 models, and `aspect_ratio` only by the banana models — seedream and chat_image size their output through `size` instead.
 
-`chat_image_1` and `chat_image_1.5` are omitted deliberately: they retire on 2026-10-23 and 2026-12-01 respectively. Pass them as a raw string if you still need them during migration.
+`chat_image_1` and `chat_image_1.5` are omitted: they were retired on 2026-10-23 and 2026-12-01.
 
 Every constant is a plain string — you can also pass raw literals if you
 prefer (the SDK never re-validates the value against the enum).
