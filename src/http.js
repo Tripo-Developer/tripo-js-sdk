@@ -109,7 +109,7 @@ export class HttpClient {
     this.timeoutMs = config.timeoutMs ?? 60_000;
     this.retries = config.retries ?? 2;
     this.defaultHeaders = {
-      'User-Agent': config.userAgent ?? '@vastai/tripo-sdk/0.6.0',
+      'User-Agent': config.userAgent ?? '@vastai/tripo-sdk/0.7.0',
       ...config.defaultHeaders,
     };
   }
